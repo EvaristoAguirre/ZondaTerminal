@@ -181,6 +181,8 @@ CSS = b"""
 .zona-commit { border-top: 1px solid alpha(@theme_fg_color, 0.12); }
 .zona-commit button { padding: 2px 8px; }
 .lateral-notas { border-right: 1px solid alpha(@theme_fg_color, 0.08); }
+.aviso-conflicto { background: alpha(#e5534b, 0.15); border-bottom: 1px solid alpha(#e5534b, 0.4); padding: 6px 10px; }
+.bloque-conflicto button { padding: 1px 10px; min-height: 0; }
 .notas { background: #1b1b22; }
 """
 
@@ -716,9 +718,15 @@ class ErrorGit(Exception):
     pass
 
 
+def entorno_git():
+    """Para las lecturas de Orquesta: git status no toma el candado opcional del índice (index.lock). Así un refresco en
+    segundo plano nunca hace fallar un merge o un commit con «Another git process seems to be running»."""
+    return dict(os.environ, GIT_OPTIONAL_LOCKS="0")
+
+
 def git(ruta, *args):
     try:
-        r = subprocess.run(["git", "-C", str(ruta), *args], capture_output=True, text=True, timeout=300)
+        r = subprocess.run(["git", "-C", str(ruta), *args], capture_output=True, text=True, timeout=300, env=entorno_git())
     except (OSError, subprocess.TimeoutExpired) as e:
         raise ErrorGit(str(e))
     if r.returncode:
@@ -743,7 +751,7 @@ def sugerir_preparacion(ruta):
 def salida_de(cmd):
     """Ejecuta y devuelve la salida aunque el código de salida no sea 0 (git diff --no-index da 1 si hay diferencias)."""
     try:
-        return subprocess.run(cmd, capture_output=True, text=True, errors="replace", timeout=60).stdout
+        return subprocess.run(cmd, capture_output=True, text=True, errors="replace", timeout=60, env=entorno_git()).stdout
     except (OSError, subprocess.TimeoutExpired):
         return ""
 
@@ -1603,6 +1611,95 @@ class SelectorRamas:
 # se le mandan al agente del proyecto.
 # ---------------------------------------------------------------------------
 
+OPERACIONES = {"merge": ("Fusión", "la fusión"), "cherry-pick": ("Cherry-pick", "el cherry-pick"),
+               "revert": ("Revert", "el revert"), "rebase": ("Rebase", "el rebase")}
+QUE_HACE = {"merge": "La fusión", "cherry-pick": "El cherry-pick", "revert": "El revert", "stash": "Recuperar lo guardado",
+            "pull": "El pull", "rebase": "El rebase"}
+
+
+def operacion_git(raiz):
+    """Lo que quedó a medias en el repo: "merge", "cherry-pick", "revert" o "rebase"; None si nada."""
+    gitdir = git_ok(raiz, "rev-parse", "--absolute-git-dir")
+    if not gitdir:
+        return None
+    d = Path(gitdir)
+    if (d / "rebase-merge").is_dir() or (d / "rebase-apply").is_dir():
+        return "rebase"
+    for archivo, op in (("MERGE_HEAD", "merge"), ("CHERRY_PICK_HEAD", "cherry-pick"), ("REVERT_HEAD", "revert")):
+        if (d / archivo).exists():
+            return op
+    return None
+
+
+def en_conflicto(raiz):
+    return [l for l in (git_ok(raiz, "diff", "--name-only", "--diff-filter=U") or "").splitlines() if l]
+
+
+def partes_conflicto(texto):
+    """Parte un archivo con marcas de conflicto: cada parte es texto común (str) o un bloque (dict con "aca",
+    "base", "llega", sus nombres y "crudo", el texto original con las marcas)."""
+    partes, comun, bloque = [], [], None
+    for linea in texto.splitlines(keepends=True):
+        sin = linea.rstrip("\r\n")
+        marca = sin[:7]
+        if bloque is None:
+            if marca == "<<<<<<<" and (len(sin) == 7 or sin[7] == " "):
+                if comun:
+                    partes.append("".join(comun))
+                    comun = []
+                bloque = {"aca": [], "base": [], "llega": [], "nombre_aca": sin[8:].strip(), "nombre_llega": "",
+                          "zona": "aca", "crudo": [linea]}
+            else:
+                comun.append(linea)
+            continue
+        bloque["crudo"].append(linea)
+        if marca == "|||||||" and bloque["zona"] == "aca":
+            bloque["zona"] = "base"
+        elif sin == "=======" and bloque["zona"] in ("aca", "base"):
+            bloque["zona"] = "llega"
+        elif marca == ">>>>>>>" and bloque["zona"] == "llega":
+            bloque["nombre_llega"] = sin[8:].strip()
+            partes.append({k: "".join(v) if isinstance(v, list) else v for k, v in bloque.items() if k != "zona"})
+            bloque = None
+        else:
+            bloque[bloque["zona"]].append(linea)
+    if bloque is not None:          # marcas sin cerrar: queda el texto como estaba
+        comun += bloque["crudo"]
+    if comun:
+        partes.append("".join(comun))
+    return partes
+
+
+def unir_partes(partes):
+    return "".join(p if isinstance(p, str) else p["crudo"] for p in partes)
+
+
+def guardados_git(raiz):
+    """Lo guardado aparte (git stash list): ref, nombre, rama y cuándo. Se puede llamar desde un hilo."""
+    guardados = []
+    for linea in (git_ok(raiz, "stash", "list", "--format=%gd%x1f%gs%x1f%cr") or "").splitlines():
+        partes = linea.split("\x1f")
+        if len(partes) < 3:
+            continue
+        m = re.match(r"(?:WIP on|On) ([^:]+): (.*)", partes[1])
+        rama, nombre = (m.group(1), m.group(2)) if m else ("", partes[1])
+        if partes[1].startswith("WIP on"):
+            nombre = "(sin nombre) " + nombre
+        guardados.append({"ref": partes[0], "nombre": nombre, "rama": rama, "cuando": partes[2]})
+    return guardados
+
+
+def rama_principal(raiz):
+    """La rama principal del repo (la del remoto si se sabe; si no main, master, develop…)."""
+    remota = git_ok(raiz, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD")
+    if remota:
+        return remota
+    for nombre in ("main", "master", "develop", "development"):
+        if git_ok(raiz, "rev-parse", "--verify", "--quiet", f"refs/heads/{nombre}") is not None:
+            return nombre
+    return None
+
+
 class Revisor:
     MAX_LINEAS = 4000
 
@@ -1613,6 +1710,7 @@ class Revisor:
         self.indice = {}         # estado de git status de cada archivo con cambios sin commitear
         self.archivo = None      # ruta del archivo que se está viendo
         self.lineas = []         # por cada línea del diff: (archivo, nro_viejo, nro_nuevo, signo, texto) o None
+        self.op, self.conflictos = None, set()   # merge/cherry-pick/… a medias y los archivos que chocan
         self._crear_widgets()
         self.nombrar_agente()
 
@@ -1626,7 +1724,7 @@ class Revisor:
                                          "Lo puedes corregir antes de confirmar. Gasta muy poco.")
 
     def _crear_widgets(self):
-        self.caja = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL)
+        self.paned = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL)
 
         izquierda = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         cabecera = Gtk.Box(spacing=6, margin=8)
@@ -1659,12 +1757,24 @@ class Revisor:
         comentar = Gtk.Button(label="Comentar", image=Gtk.Image.new_from_icon_name("document-edit-symbolic", Gtk.IconSize.BUTTON),
                               always_show_image=True, tooltip_text="Comentar las líneas seleccionadas (Enter)")
         comentar.connect("clicked", lambda *_: self.comentar())
+        self.btn_comentar = comentar
+        # Para un archivo en conflicto: quedarse con una versión entera, o marcarlo resuelto
+        self.caja_resolver = Gtk.Box(spacing=4)
+        for texto, fn, ayuda in (("◀ Todo lo de acá", lambda *_: self._todo("ours"), "Queda tu versión del archivo entera"),
+                                 ("Todo lo que llega ▶", lambda *_: self._todo("theirs"), "Queda la versión que llega, entera"),
+                                 ("Marcar resuelto", lambda *_: self._marcar_resuelto(),
+                                  "Ya quedó como quieres (por ejemplo, lo arreglaste en tu editor): git add")):
+            b = Gtk.Button(label=texto, tooltip_text=ayuda)
+            b.connect("clicked", fn)
+            self.caja_resolver.pack_start(b, False, False, 0)
+        self.caja_resolver.set_no_show_all(True)
         abrir = Gtk.Button.new_from_icon_name("document-open-symbolic", Gtk.IconSize.BUTTON)
         abrir.set_tooltip_text("Abrir el archivo")
         abrir.connect("clicked", lambda *_: self._abrir_archivo())
         barra.pack_start(self.lbl_archivo, True, True, 0)
         barra.pack_end(abrir, False, False, 0)
         barra.pack_end(comentar, False, False, 0)
+        barra.pack_end(self.caja_resolver, False, False, 0)
         barra.pack_end(self.lbl_ayuda, False, False, 6)
 
         self.vista = Gtk.TextView(editable=False, cursor_visible=True, monospace=True, wrap_mode=Gtk.WrapMode.NONE,
@@ -1678,7 +1788,9 @@ class Revisor:
         etiqueta_color(buf, "hunk", foreground="#89b4fa", paragraph_background="#1b2133")
         etiqueta_color(buf, "info", foreground="#a6adc8", style=Pango.Style.ITALIC)
         etiqueta_color(buf, "comentado", paragraph_background="#4a3d12")
-        desplazable = Gtk.ScrolledWindow()
+        etiqueta_color(buf, "llega", paragraph_background="#1b2133")
+        etiqueta_color(buf, "titulo-bloque", foreground="#a6adc8", weight=Pango.Weight.BOLD)
+        self.desplazable_diff = desplazable = Gtk.ScrolledWindow()
         desplazable.get_style_context().add_class("diff")
         desplazable.add(self.vista)
 
@@ -1707,9 +1819,30 @@ class Revisor:
         derecha.pack_start(barra, False, False, 0)
         derecha.pack_start(desplazable, True, True, 0)
         derecha.pack_start(self.zona, False, False, 0)
-        self.caja.pack1(izquierda, False, False)
-        self.caja.pack2(derecha, True, False)
-        self.caja.set_position(290)
+        self.paned.pack1(izquierda, False, False)
+        self.paned.pack2(derecha, True, False)
+        self.paned.set_position(290)
+
+        # Aviso de arriba cuando algo quedó a medias con conflictos
+        self.aviso_conflicto = Gtk.Box(spacing=8)
+        self.aviso_conflicto.get_style_context().add_class("aviso-conflicto")
+        self.lbl_conflicto = Gtk.Label(xalign=0, wrap=True)
+        self.btn_conflicto_agente = Gtk.Button(label="✨ Que lo resuelva el agente",
+                                               tooltip_text="Le pide al agente del proyecto que resuelva los conflictos "
+                                                            "y los marque como resueltos (sin hacer commit)")
+        self.btn_conflicto_agente.connect("clicked", lambda *_: self._resolver_con_agente())
+        self.btn_terminar = Gtk.Button(label="Terminar")
+        self.btn_terminar.get_style_context().add_class("suggested-action")
+        self.btn_terminar.connect("clicked", lambda *_: self._terminar())
+        self.btn_abortar = Gtk.Button(label="Cancelar")
+        self.btn_abortar.connect("clicked", lambda *_: self._abortar())
+        self.aviso_conflicto.pack_start(self.lbl_conflicto, True, True, 0)
+        for b in (self.btn_terminar, self.btn_abortar, self.btn_conflicto_agente):
+            self.aviso_conflicto.pack_end(b, False, False, 0)
+        self.aviso_conflicto.set_no_show_all(True)
+        self.caja = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        self.caja.pack_start(self.aviso_conflicto, False, False, 0)
+        self.caja.pack_start(self.paned, True, True, 0)
         self.caja.show_all()
 
     # --- commit, push y pull ---
@@ -1756,6 +1889,10 @@ class Revisor:
         menu = Gtk.Menu()
         item = Gtk.MenuItem(label="Commit y push")
         item.connect("activate", lambda *_: self.commit(y_push=True))
+        menu.append(item)
+        item = Gtk.MenuItem(label="Guardar aparte (stash)…")
+        item.set_tooltip_text("Saca tus cambios sin commitear y los guarda en una lista; la carpeta queda como el último commit")
+        item.connect("activate", lambda *_: self.p.acciones.guardar_aparte())
         menu.append(item)
         menu.show_all()
         self.btn_commit_mas = Gtk.MenuButton(popup=menu, tooltip_text="Más opciones")
@@ -1984,6 +2121,8 @@ class Revisor:
             return self._mensaje(f"No se pudo leer git:\n{e}")
         archivos = parsear_cambios(numstat, estados, nuevos, raiz)
         self.indice = estado_index(raiz)
+        self.op, self.conflictos = operacion_git(raiz), set(en_conflicto(raiz))
+        self._mostrar_aviso_conflicto()
         self.firma = (numstat, estados, nuevos, tuple(sorted(self.indice.items())))
         for fila in self.lista.get_children():
             fila.destroy()
@@ -2041,8 +2180,12 @@ class Revisor:
         caja = Gtk.Box(spacing=8)
         caja.get_style_context().add_class("archivo-diff")
         estado = Gtk.Label()
-        estado.set_markup(f"<tt><b><span foreground='{tono(COLORES_ESTADO.get(a['estado'], '#cdd6f4'))}'>"
-                          f"{'N' if a['estado'] == '?' else a['estado']}</span></b></tt>")
+        if a["ruta"] in self.conflictos:
+            estado.set_markup(f"<b><span foreground='{tono('#e5534b')}'>⚠</span></b>")
+            fila.set_tooltip_text(f"{a['ruta']}: en conflicto. Elige qué queda.")
+        else:
+            estado.set_markup(f"<tt><b><span foreground='{tono(COLORES_ESTADO.get(a['estado'], '#cdd6f4'))}'>"
+                              f"{'N' if a['estado'] == '?' else a['estado']}</span></b></tt>")
         textos = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         carpeta, nombre = os.path.split(a["ruta"])
         lbl = Gtk.Label(label=nombre, xalign=0)
@@ -2084,7 +2227,10 @@ class Revisor:
     def _al_elegir(self, lista, fila):
         if fila:
             self.archivo = fila.archivo["ruta"]
-            self._mostrar_diff(fila.archivo)
+            if self.archivo in self.conflictos:
+                self._mostrar_conflicto(self.archivo)
+            else:
+                self._mostrar_diff(fila.archivo)
 
     def _mensaje(self, texto):
         for fila in self.lista.get_children():
@@ -2096,8 +2242,199 @@ class Revisor:
         buf.set_text("")
         buf.insert_with_tags_by_name(buf.get_end_iter(), "\n  " + texto, "info")
 
+    # --- conflictos (merge, cherry-pick, revert, rebase o recuperar algo guardado que chocó) ---
+    def _mostrar_aviso_conflicto(self):
+        if not self.op and not self.conflictos:
+            self.aviso_conflicto.hide()
+            return
+        n = len(self.conflictos)
+        if self.op:
+            nombre, articulo = OPERACIONES[self.op]
+            texto = f"<b>⚠ {nombre} a medias</b> — " + (f"{plural(n, 'archivo')} en conflicto (marcados con ⚠): elige qué queda."
+                                                         if n else "ya no quedan conflictos: puedes terminar.")
+        else:
+            texto = (f"<b>⚠ {plural(n, 'archivo')} en conflicto</b> — chocó al recuperar algo guardado aparte. "
+                     "Elige qué queda en cada uno.")
+        self.lbl_conflicto.set_markup(texto)
+        self.aviso_conflicto.show()          # tiene no_show_all: show_all() no lo prende
+        for hijo in self.aviso_conflicto.get_children():
+            hijo.show_all()
+        self.btn_conflicto_agente.set_label(f"✨ Que lo resuelva {nombre_agente(self.p.agente)}")
+        self.btn_conflicto_agente.set_visible(bool(n))
+        self.btn_terminar.set_visible(bool(self.op))
+        self.btn_abortar.set_visible(bool(self.op))
+        if self.op:
+            self.btn_terminar.set_label(f"Terminar {OPERACIONES[self.op][1]}")
+            self.btn_terminar.set_sensitive(not n)
+            self.btn_terminar.set_tooltip_text("Primero resuelve los archivos marcados con ⚠" if n else
+                                               "Crea el commit y deja todo listo")
+            self.btn_abortar.set_label(f"Cancelar {OPERACIONES[self.op][1]}")
+
+    def _modo_conflicto(self, activo):
+        self.caja_resolver.set_visible(activo)
+        if activo:
+            for hijo in self.caja_resolver.get_children():
+                hijo.show_all()
+        self.btn_comentar.set_visible(not activo)
+        self.lbl_ayuda.set_visible(not activo)
+
+    def _mostrar_conflicto(self, ruta):
+        """El archivo con sus partes en conflicto: en cada una eliges lo de acá, lo que llega o ambos."""
+        self._modo_conflicto(True)
+        completa = os.path.join(self.raiz(), ruta)
+        posicion = self.desplazable_diff.get_vadjustment().get_value() if getattr(self, "_conflicto_de", None) == ruta else 0
+        self._conflicto_de = ruta
+        buf = self.vista.get_buffer()
+        buf.set_text("")
+        self.lineas = []
+        try:
+            texto = leer_texto(completa) if os.path.isfile(completa) else None
+        except OSError:
+            texto = None
+        partes = partes_conflicto(texto) if texto is not None else []
+        bloques = [i for i, p in enumerate(partes) if isinstance(p, dict)]
+        esc = GLib.markup_escape_text
+        self.lbl_archivo.set_markup(f"<b>{esc(ruta)}</b>  <small>en conflicto · "
+                                    f"{plural(len(bloques), 'parte') + ' para elegir' if bloques else 'sin marcas'}</small>")
+
+        def poner(t, tag=None):
+            if tag:
+                buf.insert_with_tags_by_name(buf.get_end_iter(), t, tag)
+            else:
+                buf.insert(buf.get_end_iter(), t)
+
+        if not bloques:
+            xy = self.indice.get(ruta, "UU")
+            if "D" in xy:
+                quien = "lo borraron en lo que llega" if xy[1] == "D" else "lo borraste acá"
+                poner(f"\n  Este archivo {quien}, y del otro lado lo cambiaron.\n"
+                      "  Elige arriba: «Todo lo de acá» o «Todo lo que llega» (si uno de los lados lo borró, queda borrado).\n", "info")
+            elif texto is None:
+                poner("\n  No se puede leer el archivo (¿es binario?). Elige arriba qué versión queda.\n", "info")
+            else:
+                poner("\n  Ya no tiene marcas de conflicto. Si quedó como quieres, pulsa «Marcar resuelto».\n", "info")
+            return
+        numero = 0
+        for i, p in enumerate(partes):
+            if isinstance(p, str):
+                poner(p)
+                if not p.endswith("\n"):
+                    poner("\n")
+                continue
+            numero += 1
+            ancla = buf.create_child_anchor(buf.get_end_iter())
+            caja = Gtk.Box(spacing=6, margin_top=4, margin_bottom=4)
+            caja.get_style_context().add_class("bloque-conflicto")
+            caja.pack_start(Gtk.Label(label=f"Conflicto {numero} de {len(bloques)}:"), False, False, 0)
+            for etiqueta, eleccion, ayuda in (("◀ Lo de acá", "aca", f"Queda lo de «{p['nombre_aca'] or 'acá'}»"),
+                                              ("Lo que llega ▶", "llega", f"Queda lo de «{p['nombre_llega'] or 'lo que llega'}»"),
+                                              ("Ambos", "ambos", "Primero lo de acá y debajo lo que llega")):
+                b = Gtk.Button(label=etiqueta, tooltip_text=ayuda)
+                b.connect("clicked", lambda _b, i=i, e=eleccion: self._elegir_bloque(ruta, i, e))
+                caja.pack_start(b, False, False, 0)
+            self.vista.add_child_at_anchor(caja, ancla)
+            caja.show_all()
+            poner("\n")
+            poner(f"── lo de acá ({p['nombre_aca'] or 'tu versión'}) ──\n", "titulo-bloque")
+            poner(p["aca"] or "(nada)\n", "mas")
+            if p["base"]:
+                poner("── cómo era antes ──\n", "titulo-bloque")
+                poner(p["base"], "info")
+            poner(f"── lo que llega ({p['nombre_llega'] or 'la otra versión'}) ──\n", "titulo-bloque")
+            poner(p["llega"] or "(nada)\n", "llega")
+        if posicion:
+            GLib.idle_add(lambda: self.desplazable_diff.get_vadjustment().set_value(posicion) and False)
+
+    def _elegir_bloque(self, ruta, indice, eleccion):
+        raiz = self.raiz()
+        completa = os.path.join(raiz, ruta)
+        try:
+            partes = partes_conflicto(leer_texto(completa))
+        except OSError as e:
+            return self.app.aviso("No se pudo leer el archivo", str(e))
+        if indice >= len(partes) or not isinstance(partes[indice], dict):
+            return self._mostrar_conflicto(ruta)     # cambió afuera: se vuelve a mostrar como está
+        b = partes[indice]
+        partes[indice] = b["aca"] if eleccion == "aca" else b["llega"] if eleccion == "llega" else b["aca"] + b["llega"]
+        escribir_texto(completa, unir_partes(partes))
+        if any(isinstance(p, dict) for p in partes):
+            return self._mostrar_conflicto(ruta)
+        git_ok(raiz, "add", "--", ruta)              # no quedan marcas: resuelto
+        self.actualizar()
+
+    def _todo(self, lado):
+        """Todo el archivo con una sola versión (git checkout --ours / --theirs), o borrado si ese lado lo borró."""
+        ruta, raiz = self.archivo, self.raiz()
+        if not ruta:
+            return
+        xy = self.indice.get(ruta, "UU")
+        borrado = (lado == "ours" and xy[0] == "D") or (lado == "theirs" and xy[1] == "D")
+        try:
+            if borrado:
+                git(raiz, "rm", "-q", "--", ruta)
+            else:
+                git(raiz, "checkout", f"--{lado}", "--", ruta)
+                git(raiz, "add", "--", ruta)
+        except ErrorGit as e:
+            return self.app.aviso("No se pudo", str(e))
+        self.actualizar()
+
+    def _marcar_resuelto(self):
+        ruta, raiz = self.archivo, self.raiz()
+        if not ruta:
+            return
+        completa = os.path.join(raiz, ruta)
+        try:
+            quedan = os.path.isfile(completa) and any(isinstance(p, dict) for p in partes_conflicto(leer_texto(completa)))
+        except OSError:
+            quedan = False
+        if quedan and not self.app.confirmar("Todavía tiene marcas de conflicto",
+                                             "Quedan partes con <<<<<<< y >>>>>>>. ¿Marcarlo como resuelto igual?",
+                                             "Marcar igual"):
+            return
+        git_ok(raiz, "add", "--", ruta) if os.path.exists(completa) else git_ok(raiz, "rm", "-q", "--", ruta)
+        self.actualizar()
+
+    def _terminar(self):
+        op, raiz = self.op, self.raiz()
+        if not op:
+            return
+        argv = {"merge": ["git", "commit", "--no-edit"], "cherry-pick": ["git", "cherry-pick", "--continue"],
+                "revert": ["git", "revert", "--continue"], "rebase": ["git", "rebase", "--continue"]}[op]
+
+        def fin(ok, salida):
+            if not ok:
+                self.app.aviso_salida(f"No se pudo terminar {OPERACIONES[op][1]}", salida, self.p, " ".join(argv))
+            self.app.rama_cambiada(self.p)
+            self.actualizar()
+
+        self.app.correr(raiz, argv, fin, extra_env={"GIT_EDITOR": "true"})
+
+    def _abortar(self):
+        op, raiz = self.op, self.raiz()
+        if not op or not self.app.confirmar(f"¿Cancelar {OPERACIONES[op][1]}?",
+                                            "Todo vuelve a como estaba antes de empezar; se pierde lo que ya resolviste.",
+                                            f"Cancelar {OPERACIONES[op][1]}"):
+            return
+        git_ok(raiz, op, "--abort")
+        self.app.rama_cambiada(self.p)
+        self.actualizar()
+
+    def _resolver_con_agente(self):
+        archivos = sorted(self.conflictos)
+        que = {"merge": "una fusión (merge)", "cherry-pick": "un cherry-pick", "revert": "un revert",
+               "rebase": "un rebase"}.get(self.op, "algo recuperado de git stash")
+        self.p.enviar_al_agente(
+            f"En este repositorio quedó {que} a medias con conflictos en estos archivos:\n"
+            + "\n".join(f"- {a}" for a in archivos)
+            + "\n\nResuélvelos: en cada archivo decide qué queda de cada lado (conserva la intención de los dos cuando "
+              "se pueda) y quita las marcas <<<<<<< ======= >>>>>>>. Después márcalos como resueltos con git add. "
+              "No hagas commit ni canceles la operación: cuéntame qué decidiste en cada uno y yo la termino desde Orquesta.")
+
     # --- diff ---
     def _mostrar_diff(self, a):
+        self._modo_conflicto(False)
+        self._conflicto_de = None
         raiz = self.raiz()
         if a["estado"] == "?":
             salida = salida_de(["git", "-C", raiz, "diff", "--no-index", "--no-color", "--", "/dev/null", a["ruta"]])
@@ -2333,24 +2670,8 @@ class Revisor:
         """Pega los comentarios en el agente del proyecto y los envía."""
         if not self.p.comentarios:
             return
-        if not self.p.abierto:
-            self.p.abrir()
-        mensaje = mensaje_revision(self.p.comentarios)
-        panel = self.p.panel_agente()
-        if panel and panel.estado == "atencion":
-            return self.app.aviso(f"{nombre_agente(panel.agente)} está esperando que le des un permiso",
-                                  "Respóndele primero en su terminal y vuelve a enviar los comentarios.")
-        self.p.mostrar_vista("terminales")
-        if panel:
-            panel.term.paste_text(mensaje)
-            GLib.timeout_add(500, lambda: panel.term.feed_child(b"\r") and False)
-            GLib.idle_add(panel.enfocar)
-        else:
-            # No hay ningún agente corriendo: abre uno que retome la conversación del proyecto (si había) con este mensaje.
-            anterior = next((x for x in self.p.paneles_agente() if x.sesion_agente and x.agente == self.p.agente), None)
-            extra = {"sesion": anterior.sesion_agente, "transcript": anterior.transcript} if anterior else {}
-            if not self.p.agregar_panel(self.p.cmd_agente(), inicial=mensaje, **extra):
-                return   # no está instalado: los comentarios quedan para después
+        if not self.p.enviar_al_agente(mensaje_revision(self.p.comentarios)):
+            return   # pide un permiso o no está instalado: los comentarios quedan para después
         self.p.comentarios.clear()
         self.refrescar_comentarios()
         self.marcar_comentadas()
@@ -3195,11 +3516,10 @@ class Proyecto:
             git(top, "merge", "--no-ff", "-m", f"Fusionar tarea {self.rama}", self.rama)
         except ErrorGit as e:
             conflictos = git_ok(top, "diff", "--name-only", "--diff-filter=U") or ""
-            git_ok(top, "merge", "--abort")
             if conflictos:
-                return app.aviso("Hay conflictos: no se fusionó nada",
-                                 f"Archivos en conflicto:\n{conflictos}\n\nPídele a tu agente en la tarea que traiga "
-                                 f"«{self.base}» (git merge {self.base}) y resuelva los conflictos. Después vuelve a fusionar.")
+                self.padre.ofrecer_resolver(top, conflictos, ["merge", "--abort"], f"La fusión de «{self.rama}»")
+                return
+            git_ok(top, "merge", "--abort")
             return app.aviso("No se pudo fusionar", str(e))
         self.actualizar_git()
         if app.confirmar(f"Listo: «{self.rama}» ya está en «{self.base}»",
@@ -3305,10 +3625,7 @@ class Proyecto:
             if not ok:
                 conflictos = git_ok(raiz, "diff", "--name-only", "--diff-filter=U")
                 if conflictos:
-                    git_ok(raiz, "merge", "--abort")
-                    self.app.aviso("Hay conflictos: no se trajo nada",
-                                   f"Archivos en conflicto:\n{conflictos}\n\nTu carpeta quedó como estaba. "
-                                   "Pídele a tu agente que haga el pull y resuelva los conflictos.")
+                    self.ofrecer_resolver(raiz, conflictos, ["merge", "--abort"], "El pull")
                 else:
                     self.app.aviso_salida("No se pudieron traer los cambios", salida, self, "git pull")
             terminar(ok)
@@ -3369,6 +3686,56 @@ class Proyecto:
             return
         self.actividad = True
         self.refrescar_fila()
+
+    def enviar_al_agente(self, mensaje):
+        """Le pega el mensaje al agente del proyecto y lo envía; si no hay ninguno corriendo, abre uno (que retoma la
+        conversación del proyecto si había) con ese mensaje. False si no se pudo."""
+        if not self.abierto:
+            self.abrir()
+        panel = self.panel_agente()
+        if panel and panel.estado == "atencion":
+            self.app.aviso(f"{nombre_agente(panel.agente)} está esperando que le des un permiso",
+                           "Respóndele primero en su terminal y vuelve a intentar.")
+            return False
+        self.mostrar_vista("terminales")
+        if panel:
+            panel.term.paste_text(mensaje)
+            GLib.timeout_add(500, lambda: panel.term.feed_child(b"\r") and False)
+            GLib.idle_add(panel.enfocar)
+            return True
+        anterior = next((x for x in self.paneles_agente() if x.sesion_agente and x.agente == self.agente), None)
+        extra = {"sesion": anterior.sesion_agente, "transcript": anterior.transcript} if anterior else {}
+        return bool(self.agregar_panel(self.cmd_agente(), inicial=mensaje, **extra))
+
+    def ofrecer_resolver(self, raiz, conflictos, abortar, que):
+        """Algo chocó (fusión, pull, cherry-pick…): cancelarlo (todo queda como estaba) o dejarlo a medias y
+        resolverlo en Cambios. Devuelve True si se va a resolver."""
+        lista = [l for l in conflictos.splitlines() if l.strip()]
+        d = Gtk.MessageDialog(transient_for=self.app.win, modal=True, message_type=Gtk.MessageType.WARNING,
+                              buttons=Gtk.ButtonsType.NONE, text=f"{que}: {plural(len(lista), 'archivo')} en conflicto")
+        detalle = "Chocan:\n" + "\n".join(lista[:12]) + ("\n…" if len(lista) > 12 else "")
+        if abortar:
+            d.format_secondary_text(detalle + "\n\nPuedes cancelar y la carpeta queda como estaba, o resolverlos ahora: "
+                                    "en Cambios eliges en cada parte lo de acá, lo que llega o ambos (o se lo pides a tu agente).")
+            d.add_button("Cancelar (dejar todo como estaba)", Gtk.ResponseType.CANCEL)
+        else:
+            d.format_secondary_text(detalle + "\n\nLo guardado sigue en la lista. Resuélvelos en Cambios: eliges en "
+                                    "cada parte lo de acá, lo que llega o ambos.")
+            d.add_button("Después", Gtk.ResponseType.CANCEL)
+        boton = d.add_button("Resolverlos", 1)
+        boton.get_style_context().add_class("suggested-action")
+        respuesta = d.run()
+        d.destroy()
+        if respuesta == 1 or not abortar:
+            if respuesta == 1:
+                self.app.lista.select_row(self.fila)
+                if self.vistas.get_visible_child_name() == "cambios" and self.revisor:
+                    self.revisor.actualizar()
+                else:
+                    self.mostrar_vista("cambios")
+            return respuesta == 1
+        git_ok(raiz, *abortar)
+        return False
 
     def cambio_estado_agente(self, panel, anterior, mensaje):
         if self.visible():
@@ -3554,6 +3921,23 @@ class Explorador:
             self.fila_sync.pack_start(b, False, False, 0)
         git_caja.pack_start(self.fila_sync, False, False, 0)
         git_caja.pack_start(self.expansor_ramas, False, False, 0)
+        # Guardados aparte (git stash)
+        self.lista_guardados = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+        self.lista_guardados.connect("row-activated", lambda _l, fila: fila.guardado and
+                                     self.p.acciones.menu_guardado(fila.guardado, fila))
+        guardar = Gtk.Button(label="Guardar aparte los cambios…", halign=Gtk.Align.START, margin_bottom=4,
+                             tooltip_text="Saca tus cambios sin commitear y los guarda en esta lista (git stash)")
+        guardar.connect("clicked", lambda *_: self.p and self.p.acciones.guardar_aparte())
+        caja_guardados = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        caja_guardados.pack_start(guardar, False, False, 0)
+        lista = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, max_content_height=160,
+                                   propagate_natural_height=True)
+        lista.add(self.lista_guardados)
+        caja_guardados.pack_start(lista, False, False, 0)
+        self.expansor_guardados = Gtk.Expander(label="Guardados aparte", expanded=True, margin_start=6, margin_end=6,
+                                               margin_top=4)
+        self.expansor_guardados.add(caja_guardados)
+        git_caja.pack_start(self.expansor_guardados, False, False, 0)
         git_caja.pack_start(historial, False, False, 0)
         git_caja.pack_start(grafo, True, True, 0)
         self.paginas.add_titled(git_caja, "git", "Git")
@@ -3809,6 +4193,7 @@ class Explorador:
         if not raiz:
             self.lbl_rama.set_markup("<i>Este proyecto no es un repositorio git.</i>")
             self.expansor_ramas.hide()
+            self.expansor_guardados.hide()
             self.fila_sync.hide()
             return
         self._gen_git = getattr(self, "_gen_git", 0) + 1
@@ -3833,7 +4218,9 @@ class Explorador:
                                                          "refs/heads") or "").splitlines()],
             "remotas": [l.split("\t") for l in (git_ok(raiz, "for-each-ref", "--sort=-committerdate", f"--format={formato}",
                                                          "refs/remotes") or "").splitlines()],
-            "grafo": salida_de(["git", "-C", raiz, "log", "--graph", "--all", "--date-order", "-n", str(self.COMMITS),
+            "guardados": guardados_git(raiz),
+            # sin refs/stash: lo guardado aparte tiene su lista; en el grafo solo agregaba commits internos de git
+            "grafo": salida_de(["git", "-C", raiz, "log", "--graph", "--exclude=refs/stash", "--all", "--date-order", "-n", str(self.COMMITS),
                                 "--color=never", "--format=%x1f%h%x1f%D%x1f%s%x1f%ar"]),
         }
 
@@ -3870,6 +4257,31 @@ class Explorador:
         for nombre, cuando in [(r[0], r[1] if len(r) > 1 else "") for r in remotas[:50]]:
             self.lista_ramas.add(self._fila_rama(nombre, cuando, False, True))
         self.lista_ramas.show_all()
+        for fila in self.lista_guardados.get_children():
+            fila.destroy()
+        guardados = d["guardados"]
+        for g in guardados:
+            fila = Gtk.ListBoxRow()
+            fila.guardado = g
+            caja = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, margin_start=6, margin_end=6, margin_top=3, margin_bottom=3)
+            nombre = Gtk.Label(label=g["nombre"], xalign=0, ellipsize=Pango.EllipsizeMode.END)
+            donde = Gtk.Label(label=f"en {g['rama']} · {g['cuando']}" if g["rama"] else g["cuando"], xalign=0)
+            donde.get_style_context().add_class("info-git")
+            caja.pack_start(nombre, False, False, 0)
+            caja.pack_start(donde, False, False, 0)
+            fila.add(caja)
+            fila.set_tooltip_text("Clic: ver, recuperar, aplicar, crear una rama o borrar")
+            self.lista_guardados.add(fila)
+        if not guardados:
+            vacio = Gtk.ListBoxRow(activatable=False)
+            vacio.guardado = None
+            lbl = Gtk.Label(label="Nada guardado aparte.", xalign=0, margin_start=6)
+            lbl.get_style_context().add_class("info-git")
+            vacio.add(lbl)
+            self.lista_guardados.add(vacio)
+        self.lista_guardados.show_all()
+        self.expansor_guardados.set_label(f"Guardados aparte ({len(guardados)})" if guardados else "Guardados aparte")
+        self.expansor_guardados.show()
         self.expansor_ramas.set_label(f"Ramas ({len(locales)} locales" + (f", {len(remotas)} remotas)" if remotas else ")"))
 
         salida = d["grafo"]
@@ -3948,6 +4360,7 @@ class Explorador:
             opciones.append((f"Fusionar en «{actual}»…", lambda *_: p.acciones.fusionar_rama(fila.rama)))
             opciones.append((f"Ver qué commits tiene que «{actual}» no", lambda *_: p.acciones.comparar(fila.rama)))
         opciones.append(("Ver el último commit", lambda *_: p.mostrar_commit(fila.rama)))
+        opciones.append((f"✨ Explícame esta rama ({nombre_agente(p.agente)})", lambda *_: p.acciones.explicar(rama=fila.rama)))
         opciones.append(("Copiar el nombre", lambda *_: Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).set_text(fila.rama, -1)))
         if not fila.remota:
             opciones.append(("Renombrar…", lambda *_: p.acciones.renombrar_rama(fila.rama)))
@@ -7947,9 +8360,10 @@ class Notas:
 
 
 # ---------------------------------------------------------------------------
-# GitKraken, tanda 2: el detalle de un commit y lo que se puede hacer con commits y ramas.
-# Lo que crea commits corre con los hooks del proyecto (App.correr). Si algo choca, se cancela
-# y la carpeta queda como estaba. Nada borra trabajo sin avisar qué se pierde.
+# GitKraken, tandas 2 y 3: el detalle de un commit, lo que se puede hacer con commits y ramas,
+# guardar aparte (stash) y «Explícame» con el agente. Lo que crea commits corre con los hooks del
+# proyecto (App.correr). Si algo choca, eliges: cancelar (la carpeta queda como estaba) o resolverlo
+# en Cambios. Nada borra trabajo sin avisar qué se pierde.
 # ---------------------------------------------------------------------------
 
 def pintar_diff(buf, salida, max_lineas):
@@ -8162,6 +8576,82 @@ class VistaCommit:
         pintar_diff(self.vista.get_buffer(), salida, self.MAX_LINEAS)
 
 
+def markdown_simple(buf, texto):
+    """Markdown liviano en un TextBuffer: títulos, **negrita**, `código`, viñetas y bloques de código."""
+    en_codigo = False
+    for linea in texto.splitlines():
+        if linea.strip().startswith("```"):
+            en_codigo = not en_codigo
+            continue
+        if en_codigo:
+            buf.insert_with_tags_by_name(buf.get_end_iter(), linea + "\n", "codigo")
+            continue
+        m = re.match(r"^\s*(#{1,6})\s+(.*)", linea)
+        if m:
+            buf.insert_with_tags_by_name(buf.get_end_iter(), m.group(2).replace("**", "") + "\n", "titulo")
+            continue
+        linea = re.sub(r"^(\s*)[-*+]\s+", r"\1• ", linea)
+        for trozo in re.split(r"(\*\*[^*]+\*\*|`[^`]+`)", linea):
+            if trozo.startswith("**") and trozo.endswith("**") and len(trozo) > 4:
+                buf.insert_with_tags_by_name(buf.get_end_iter(), trozo[2:-2], "negrita")
+            elif trozo.startswith("`") and trozo.endswith("`") and len(trozo) > 2:
+                buf.insert_with_tags_by_name(buf.get_end_iter(), trozo[1:-1], "codigo")
+            else:
+                buf.insert(buf.get_end_iter(), trozo)
+        buf.insert(buf.get_end_iter(), "\n")
+
+
+class VentanaExplicacion:
+    """La explicación del agente sobre un commit o una rama: aparece al toque y se llena cuando contesta."""
+
+    def __init__(self, app, titulo, agente):
+        self.app, self.cerrada, self.salida = app, False, ""
+        d = self.d = Gtk.Dialog(title=f"✨ {titulo}", transient_for=app.win, modal=False, use_header_bar=True)
+        d.set_default_size(720, 560)
+        self.btn_copiar = d.add_button("Copiar", 1)
+        self.btn_copiar.set_sensitive(False)
+        d.add_button("Cerrar", Gtk.ResponseType.CLOSE)
+        d.connect("response", self._respuesta)
+        d.connect("destroy", lambda *_: setattr(self, "cerrada", True))
+        caja = d.get_content_area()
+        self.cargando = Gtk.Box(spacing=10, margin=16)
+        spinner = Gtk.Spinner()
+        spinner.start()
+        self.cargando.pack_start(spinner, False, False, 0)
+        self.cargando.pack_start(Gtk.Label(label=f"{agente} lo está leyendo…", xalign=0), False, False, 0)
+        self.texto = Gtk.TextView(editable=False, cursor_visible=False, wrap_mode=Gtk.WrapMode.WORD_CHAR,
+                                  left_margin=16, right_margin=16, top_margin=12, bottom_margin=12)
+        buf = self.texto.get_buffer()
+        buf.create_tag("titulo", weight=Pango.Weight.BOLD, scale=1.15, pixels_above_lines=8)
+        buf.create_tag("negrita", weight=Pango.Weight.BOLD)
+        etiqueta_color(buf, "codigo", family="monospace", background="#24252e")
+        desplazable = Gtk.ScrolledWindow(vexpand=True)
+        desplazable.add(self.texto)
+        caja.pack_start(self.cargando, False, False, 0)
+        caja.pack_start(desplazable, True, True, 0)
+        d.show_all()
+
+    def mostrar(self, ok, salida):
+        if self.cerrada:
+            return
+        self.cargando.hide()
+        buf = self.texto.get_buffer()
+        buf.set_text("")
+        texto = (salida or "").strip()
+        if not ok or not texto:
+            buf.insert(buf.get_end_iter(), "No se pudo obtener la explicación.\n\n" + (texto or "Sin respuesta."))
+            return
+        self.salida = texto
+        markdown_simple(buf, texto)
+        self.btn_copiar.set_sensitive(True)
+
+    def _respuesta(self, d, respuesta):
+        if respuesta == 1:
+            Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).set_text(self.salida, -1)
+        else:
+            d.destroy()
+
+
 class AccionesGit:
     """Lo que se puede hacer con un commit o una rama desde el historial. Lo que pierde trabajo avisa antes qué se pierde."""
 
@@ -8196,7 +8686,7 @@ class AccionesGit:
         self.app.refrescar_git(self.p)
 
     def _correr(self, argv, titulo_error, al_ok=None, abortar=None):
-        """Corre git con los hooks del proyecto. Si queda a medias por un conflicto, lo cancela y lo explica."""
+        """Corre git con los hooks del proyecto. Si queda a medias por un conflicto, ofrece cancelarlo o resolverlo."""
         raiz = self.raiz()
 
         def fin(ok, salida):
@@ -8205,17 +8695,122 @@ class AccionesGit:
                     al_ok(salida)
             else:
                 conflictos = (git_ok(raiz, "diff", "--name-only", "--diff-filter=U") or "").strip()
-                if abortar:
-                    git_ok(raiz, *abortar)
                 if conflictos:
-                    self.app.aviso("Hay conflictos: no se cambió nada",
-                                   f"Estos archivos chocan:\n{conflictos}\n\nLa carpeta quedó como estaba. Para resolverlos a "
-                                   f"mano, hazlo en una terminal ({' '.join(argv)}) o pídeselo a tu agente.")
+                    self.p.ofrecer_resolver(raiz, conflictos, abortar, QUE_HACE.get(argv[1], "La operación"))
                 else:
+                    if abortar:
+                        git_ok(raiz, *abortar)
                     self.app.aviso_salida(titulo_error, salida, self.p, " ".join(shlex.quote(a) for a in argv))
             self._despues()
 
         self.app.correr(raiz, argv, fin)
+
+    # --- explicar con el agente ---
+    def explicar(self, ref=None, rama=None):
+        """El agente del proyecto explica un commit o una rama (un pedido de una vez, sin herramientas)."""
+        raiz, agente = self.raiz(), self.p.agente
+        if not ruta_agente(agente, refrescar=True):
+            return self.app.ofrecer_instalar(agente, self.p)
+        if rama:
+            actual = self.actual()
+            base = actual if rama != actual else rama_principal(raiz)
+            if base and base != rama and git_ok(raiz, "merge-base", base, rama):
+                commits = git_ok(raiz, "log", "--no-merges", "--format=%h %s", f"{base}..{rama}") or ""
+                cambios = salida_de(["git", "-C", raiz, "diff", "--stat", "--patch", f"{base}...{rama}"])
+                que = f"la rama «{rama}» (lo que tiene que «{base}» no tiene)"
+            else:
+                commits = git_ok(raiz, "log", "--no-merges", "-n", "20", "--format=%h %s", rama) or ""
+                cambios = ""
+                que = f"la rama «{rama}» (sus últimos commits)"
+            contenido = f"Commits:\n{commits or '(ninguno)'}\n\nCambios:\n{cambios[:60000] or '(sin diferencias)'}"
+            titulo = f"La rama «{rama}»"
+        else:
+            info = self.info(ref)
+            if not info:
+                return
+            contenido = salida_de(["git", "-C", raiz, "show", "--stat", "--patch", "--format=fuller",
+                                   "--diff-merges=first-parent", info["hash"]])[:60000]
+            que = "este commit"
+            titulo = f"{info['corto']}  {info['asunto']}"
+        prompt = (f"Explícame {que} de git, en español, claro y breve, para alguien del equipo:\n"
+                  "1. Qué hace, en una o dos frases.\n"
+                  "2. Los cambios importantes, por archivo o por tema.\n"
+                  "3. Riesgos o cosas que convendría revisar.\n"
+                  "Usa Markdown simple. No inventes nada que no esté en lo que sigue.\n\n" + contenido)
+        ventana = VentanaExplicacion(self.app, titulo, nombre_agente(agente))
+        argv, entrada = pedido_agente(agente, prompt)
+        self.app.correr(raiz, argv, ventana.mostrar, entrada=entrada, solo_stdout=True)
+        return ventana
+
+    # --- guardar aparte (git stash) ---
+    def guardar_aparte(self):
+        raiz = self.raiz()
+        if not git_ok(raiz, "status", "--porcelain"):
+            return self.app.aviso("No hay cambios para guardar aparte", "La carpeta está igual que el último commit.")
+        marcados = bool(git_ok(raiz, "diff", "--cached", "--name-only"))
+        nombre = Gtk.Entry(activates_default=True, width_chars=34, placeholder_text="ej: login a medias")
+        nuevos = Gtk.CheckButton(label="Incluir los archivos nuevos (los que git todavía no sigue)", active=True)
+        solo = Gtk.CheckButton(label="Solo lo marcado para el commit", active=False, sensitive=marcados)
+        solo.connect("toggled", lambda b: nuevos.set_sensitive(not b.get_active()))
+        d, _, error = self._dialogo("Guardar aparte", "Guardar aparte", [("Nombre", nombre), (None, nuevos), (None, solo)],
+                                    "Saca tus cambios sin commitear y los guarda en una lista; la carpeta queda como el "
+                                    "último commit. Los recuperas cuando quieras desde el explorador → Git → "
+                                    "<b>Guardados aparte</b>.")
+        if d.run() != Gtk.ResponseType.OK:
+            return d.destroy()
+        argv = ["git", "stash", "push"]
+        if solo.get_active():
+            argv.append("--staged")
+        elif nuevos.get_active():
+            argv.append("--include-untracked")
+        if nombre.get_text().strip():
+            argv += ["-m", nombre.get_text().strip()]
+        d.destroy()
+        self._correr(argv, "No se pudo guardar aparte")
+
+    def menu_guardado(self, g, widget):
+        menu = Gtk.Menu()
+        for texto, fn, ayuda in (
+                ("Ver los cambios", lambda: self.p.mostrar_commit(g["ref"]), None),
+                ("Recuperar (y sacarlo de la lista)", lambda: self.recuperar(g, quitar=True),
+                 "Vuelve a poner esos cambios en la carpeta (git stash pop)"),
+                ("Aplicar (y dejarlo en la lista)", lambda: self.recuperar(g, quitar=False),
+                 "Pone esos cambios en la carpeta y lo conserva guardado (git stash apply)"),
+                ("Crear una rama con esto…", lambda: self.rama_de_guardado(g),
+                 "Una rama nueva desde donde lo guardaste, con esos cambios (git stash branch)"),
+                ("Borrar…", lambda: self.borrar_guardado(g), None)):
+            item = Gtk.MenuItem(label=texto)
+            if ayuda:
+                item.set_tooltip_text(ayuda)
+            item.connect("activate", lambda _i, fn=fn: GLib.idle_add(lambda: fn() and False))
+            menu.append(item)
+        menu.show_all()
+        menu.attach_to_widget(widget, None)
+        menu.popup_at_widget(widget, Gdk.Gravity.SOUTH_WEST, Gdk.Gravity.NORTH_WEST, None)
+        self.menu = menu
+
+    def recuperar(self, g, quitar=True):
+        self._correr(["git", "stash", "pop" if quitar else "apply", g["ref"]], "No se pudo recuperar lo guardado")
+
+    def rama_de_guardado(self, g):
+        nombre = Gtk.Entry(activates_default=True, width_chars=32, placeholder_text="feature/nombre")
+        d, _, error = self._dialogo("Crear una rama con lo guardado", "Crear", [("Nombre", nombre)],
+                                    f"Desde donde guardaste <b>{GLib.markup_escape_text(g['nombre'])}</b>, con esos cambios "
+                                    "puestos. Te cambias a esa rama y lo guardado sale de la lista.")
+        while d.run() == Gtk.ResponseType.OK:
+            problema = self._nombre_rama_valido(nombre.get_text().strip())
+            if problema:
+                error.set_text(problema)
+                continue
+            n = nombre.get_text().strip()
+            d.destroy()
+            return self._correr(["git", "stash", "branch", n, g["ref"]], "No se pudo crear la rama")
+        d.destroy()
+
+    def borrar_guardado(self, g):
+        if self.app.confirmar(f"¿Borrar «{g['nombre']}»?", "Se pierden esos cambios guardados (no se puede deshacer desde "
+                              "Orquesta).", "Borrar"):
+            self._correr(["git", "stash", "drop", g["ref"]], "No se pudo borrar")
 
     # --- un commit ---
     def menu_commit(self, ref, evento=None, widget=None, con_detalle=True):
@@ -8235,7 +8830,9 @@ class AccionesGit:
 
         if con_detalle:
             item("Ver el detalle", lambda: self.p.mostrar_commit(info["hash"]))
-            menu.append(Gtk.SeparatorMenuItem())
+        item(f"✨ Explícame este commit ({nombre_agente(self.p.agente)})", lambda: self.explicar(ref=info["hash"]),
+             ayuda="El agente del proyecto lee el commit y te cuenta qué hace, qué cambia y qué revisar")
+        menu.append(Gtk.SeparatorMenuItem())
         item("Crear una rama acá…", lambda: self.crear_rama(info))
         item(f"Cherry-pick: traerlo a «{actual}»", lambda: self.cherry_pick(info), not en_rama and actual != "HEAD",
              "Ya está en tu rama" if en_rama else "Crea en tu rama un commit nuevo con los mismos cambios")
@@ -8318,7 +8915,7 @@ class AccionesGit:
         actual = self.actual()
         if not self.app.confirmar(f"¿Traer «{info['asunto']}» a «{actual}»?",
                                   f"Se crea en «{actual}» un commit nuevo con los mismos cambios de {info['corto']}. "
-                                  "Si algo choca, se cancela y no cambia nada.", "Cherry-pick", destructivo=False):
+                                  "Si algo choca, eliges: cancelar (no cambia nada) o resolverlo.", "Cherry-pick", destructivo=False):
             return
         merge = ["-m", "1"] if len(info["padres"]) > 1 else []
         self._correr(["git", "cherry-pick", *merge, info["hash"]], "No se pudo hacer el cherry-pick",
@@ -8416,7 +9013,7 @@ class AccionesGit:
             return self.app.aviso(f"«{actual}» tiene cambios sin commitear",
                                   "Commitéalos (o guárdalos aparte) antes de fusionar, así un choque no los mezcla.")
         if not self.app.confirmar(f"¿Fusionar «{rama}» en «{actual}»?",
-                                  f"Trae {plural(n, 'commit')}. Si algo choca, se cancela y no cambia nada.",
+                                  f"Trae {plural(n, 'commit')}. Si algo choca, eliges: cancelar (no cambia nada) o resolverlo.",
                                   "Fusionar", destructivo=False):
             return
         self._correr(["git", "merge", "--no-edit", rama], "No se pudo fusionar", abortar=["merge", "--abort"])
