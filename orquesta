@@ -84,7 +84,7 @@ gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
 gi.require_version("Pango", "1.0")
 gi.require_version("Vte", "2.91")
-from gi.repository import Gdk, Gio, GLib, Gtk, Pango, Vte  # noqa: E402
+from gi.repository import Gdk, Gio, GLib, GObject, Gtk, Pango, Vte  # noqa: E402
 import cairo  # noqa: E402
 
 try:   # WebKitGTK para ver las notas con formato (si no está, las notas se abren para editar)
@@ -152,6 +152,134 @@ CSS = b"""
 .lateral-notas { border-right: 1px solid alpha(@theme_fg_color, 0.08); }
 .notas { background: #1b1b22; }
 """
+
+# --- Temas: "Rústico" (el de siempre) y "Brisa" (moderno: íconos, esquinas redondeadas, colores suaves) ---
+TEMA = {"actual": "rustico"}
+TEMAS = {
+    "rustico": {"nombre": "Rústico", "fondo": FONDO, "texto": TEXTO, "paleta": PALETA, "notas": "#1b1b22"},
+    "brisa": {"nombre": "Brisa", "fondo": "#15151c", "texto": "#e2e0ec", "notas": "#15151c",
+              "paleta": ["#3b3a4a", "#f2869e", "#93d6a0", "#f2d58a", "#8fb3f7", "#c3a6f5", "#8bd8cf", "#c8c5d6",
+                         "#56546a", "#f7a1b5", "#ace3b6", "#f6e2a6", "#a9c5fa", "#d3bdf8", "#a6e6de", "#e8e6f2"]},
+}
+CSS_BRISA = b"""
+window.brisa { background-color: #121218; color: #e7e5f0; }
+window.brisa label, window.brisa button, window.brisa entry, window.brisa menuitem { font-family: "Ubuntu Sans", "Noto Sans", "Cantarell", sans-serif; }
+window.brisa headerbar { background: #121218; background-image: none; border: none; box-shadow: none; min-height: 46px; padding: 0 10px; }
+window.brisa headerbar .title { font-weight: 700; }
+window.brisa headerbar .subtitle { color: #8f8ba0; }
+window.brisa button { background: transparent; background-image: none; border: none; box-shadow: none; text-shadow: none;
+                      -gtk-icon-shadow: none; border-radius: 10px; padding: 5px 10px; color: #d9d6e6; }
+window.brisa button:hover { background: alpha(#a78bfa, 0.13); }
+window.brisa button:active, window.brisa button:checked { background: alpha(#a78bfa, 0.25); color: #e6dcff; }
+window.brisa button:disabled { color: alpha(#d9d6e6, 0.35); background: transparent; }
+window.brisa button.solo-icono { padding: 6px 8px; }
+window.brisa button.solo-icono label { font-size: 1.15em; }
+window.brisa button.suggested-action { background: #a78bfa; color: #19142b; border-radius: 18px; padding: 5px 14px; font-weight: 700; }
+window.brisa button.suggested-action:hover { background: #baa4fc; }
+window.brisa button.suggested-action:disabled { background: alpha(#a78bfa, 0.3); color: alpha(#19142b, 0.6); }
+window.brisa button.destructive-action { background: alpha(#f38ba8, 0.16); color: #f5a3b9; border-radius: 18px; }
+window.brisa .linked > button { border-radius: 0; background: #1f1f29; }
+window.brisa .linked > button:first-child { border-radius: 10px 0 0 10px; }
+window.brisa .linked > button:last-child { border-radius: 0 10px 10px 0; }
+window.brisa .linked > button:only-child { border-radius: 10px; }
+window.brisa .linked > button:hover { background: #2a2836; }
+window.brisa .linked > button:checked { background: alpha(#a78bfa, 0.3); color: #ece4ff; }
+window.brisa .linked > button.suggested-action { background: #a78bfa; color: #19142b; }
+window.brisa .linked > button.suggested-action:hover { background: #baa4fc; }
+window.brisa .linked > button.suggested-action:disabled { background: alpha(#a78bfa, 0.22); color: alpha(#e7e5f0, 0.45); }
+window.brisa list { background: #17171e; }
+window.brisa .zona-commit textview text { background: #1f1f29; color: #e7e5f0; }
+window.brisa stackswitcher > button { padding: 5px 12px; }
+window.brisa entry { background: #1f1f29; background-image: none; border: 1px solid #2b2b37; border-radius: 10px; box-shadow: none;
+                     color: #e7e5f0; padding: 4px 10px; min-height: 30px; }
+window.brisa entry:focus { border-color: #a78bfa; box-shadow: 0 0 0 1px alpha(#a78bfa, 0.35); }
+window.brisa .barra-lateral, window.brisa .barra-lateral list { background: #17171e; }
+window.brisa .barra-lateral list row { margin: 2px 8px; border-radius: 12px; }
+window.brisa .barra-lateral list row:first-child { margin-top: 8px; }
+window.brisa .fila-proyecto { padding: 8px 10px; border: none; }
+window.brisa .fila-proyecto.fila-tarea { padding: 5px 10px 5px 26px; }
+window.brisa list row:hover { background: alpha(#ffffff, 0.045); }
+window.brisa list row:selected { background: alpha(#a78bfa, 0.2); color: #e7e5f0; }
+window.brisa list row:selected .nombre { color: #e2d7ff; }
+window.brisa .fila-proyecto .ruta { opacity: 0.5; }
+window.brisa paned > separator { background: #121218; background-image: none; border: none; min-width: 6px; min-height: 6px; }
+window.brisa .panel { border: 1px solid #262631; border-radius: 12px; margin: 2px; padding: 0 3px 6px 3px; background: #15151c; }
+window.brisa .panel.activo { border-color: alpha(#a78bfa, 0.75); }
+window.brisa .cabecera-panel { background: #1b1b24; border-radius: 11px 11px 0 0; margin: 0 -3px 0 -3px; padding: 3px 6px 3px 12px; }
+window.brisa .panel.activo .cabecera-panel { background: alpha(#a78bfa, 0.15); }
+window.brisa .barra-proyecto { background: #121218; border: none; padding: 8px 10px 6px 10px; }
+window.brisa .info-git { color: #9894ab; opacity: 1; }
+window.brisa .estado-trabajando { color: #a78bfa; }
+window.brisa .zona-commit { background: #17171e; border: none; border-radius: 12px; margin: 6px; }
+window.brisa .zona-comentarios { background: alpha(#f9e2af, 0.05); border: none; }
+window.brisa .barra-busqueda { background: #1b1b24; border: none; }
+window.brisa treeview.view { background: #17171e; color: #dcd9e8; }
+window.brisa treeview.view:selected { background: alpha(#a78bfa, 0.24); color: #f2edff; }
+window.brisa .lateral-notas { background: #17171e; border: none; }
+window.brisa .notas { background: #15151c; }
+window.brisa scrollbar { background: transparent; border: none; }
+window.brisa scrollbar slider { background: alpha(#ffffff, 0.16); border: none; border-radius: 8px; min-width: 6px; min-height: 6px; }
+window.brisa scrollbar slider:hover { background: alpha(#ffffff, 0.3); }
+window.brisa separator { background: alpha(#ffffff, 0.06); }
+popover.background { background: #1e1e27; border: 1px solid #30303c; border-radius: 14px; box-shadow: 0 6px 20px alpha(black, 0.45); }
+popover.background button { border-radius: 10px; }
+menu, .menu, .context-menu { background: #1e1e27; padding: 6px; border-radius: 12px; border: 1px solid #30303c; }
+menuitem { padding: 6px 12px; border-radius: 8px; color: #e7e5f0; }
+menuitem:hover { background: alpha(#a78bfa, 0.2); }
+tooltip.background { background: #2a2a36; border-radius: 8px; border: none; }
+tooltip label { color: #ece9f5; }
+messagedialog.background, dialog.background { background: #1b1b23; }
+messagedialog button, dialog button { border-radius: 10px; }
+messagedialog button.suggested-action, dialog button.suggested-action { background: #a78bfa; background-image: none; color: #19142b; border: none; }
+"""
+BOTONES_TEMA = []   # botones que en Brisa muestran un ícono en vez de su texto
+
+
+def iniciales(nombre):
+    partes = [p for p in re.split(r"[-_ .]+", nombre) if p]
+    return (partes[0][0] + partes[1][0]).upper() if len(partes) > 1 else nombre[:2].upper()
+
+
+def tematizar(boton, icono=None, glifo=None):
+    """En Brisa el botón muestra solo un ícono (o un símbolo) y su texto pasa al tooltip; en Rústico, como siempre."""
+    imagen = boton.get_image() if hasattr(boton, "get_image") else None
+    icono_rustico = None
+    if isinstance(imagen, Gtk.Image) and imagen.get_storage_type() == Gtk.ImageType.ICON_NAME:
+        icono_rustico = imagen.get_icon_name()[0]
+    boton._tema = (boton.get_label() or "", icono_rustico, icono, glifo)
+    if not boton.get_tooltip_text():
+        boton.set_tooltip_text(boton.get_label())
+    BOTONES_TEMA.append(boton)
+    boton.connect("destroy", lambda b: b in BOTONES_TEMA and BOTONES_TEMA.remove(b))
+    vestir_boton(boton)
+    return boton
+
+
+def vestir_boton(b):
+    texto, icono_rustico, icono, glifo = b._tema
+    ctx = b.get_style_context()
+    if TEMA["actual"] == "brisa":
+        if hasattr(b, "set_image"):
+            b.set_image(None)
+        hijo = b.get_child()
+        if hijo:
+            b.remove(hijo)
+        nuevo = Gtk.Label(label=glifo) if glifo else Gtk.Image.new_from_icon_name(icono, Gtk.IconSize.BUTTON)
+        b.add(nuevo)
+        nuevo.show()
+        ctx.add_class("solo-icono")
+    else:
+        hijo = b.get_child()
+        if hijo and not isinstance(hijo, Gtk.Label):
+            b.remove(hijo)
+        b.set_label(texto)
+        if icono_rustico:
+            b.set_image(Gtk.Image.new_from_icon_name(icono_rustico, Gtk.IconSize.BUTTON))
+            b.set_always_show_image(True)
+        if b.get_child():
+            b.get_child().show_all()
+        ctx.remove_class("solo-icono")
+
 
 COLORES_PROYECTO = [("Rojo", "#e5534b"), ("Naranja", "#f0883e"), ("Amarillo", "#e3b341"), ("Verde", "#57ab5a"),
                     ("Turquesa", "#39c5cf"), ("Azul", "#539bf5"), ("Violeta", "#986ee2"), ("Rosa", "#e275ad"),
@@ -546,7 +674,7 @@ class Panel:
         t.set_scrollback_lines(10000)
         t.set_font(Pango.FontDescription(self.app.fuente))
         t.set_font_scale(self.app.escala)
-        t.set_colors(self.app.color(TEXTO), self.app.color(FONDO), [self.app.color(c) for c in PALETA])
+        self.aplicar_colores()
         t.set_mouse_autohide(True)
         t.set_allow_hyperlink(True)
         try:
@@ -687,6 +815,11 @@ class Panel:
             self.cerrar_busqueda()
             return True
         return False
+
+    def aplicar_colores(self):
+        tema = TEMAS[TEMA["actual"]]
+        self.term.set_colors(self.app.color(tema["texto"]), self.app.color(tema["fondo"]),
+                             [self.app.color(c) for c in tema["paleta"]])
 
     def pintar_cabecera(self, color):
         pintar(self.cabecera, f".cabecera-panel {{ background: alpha({color}, 0.16); }}"
@@ -1848,7 +1981,8 @@ class Proyecto:
         self.fila.get_style_context().add_class("fila-tarea" if self.padre else "fila-proyecto")
         self.fila.get_style_context().add_class("fila-proyecto")
         caja = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
-        arriba = Gtk.Box(spacing=6)
+        arriba = self.arriba = Gtk.Box(spacing=6)
+        self.caja_fila = Gtk.Box(spacing=10)    # en Brisa, el avatar va acá a la izquierda de todo
         self.lbl_nombre = Gtk.Label(xalign=0)
         nombre = GLib.markup_escape_text(self.nombre)
         self.lbl_nombre.set_markup(f"↳ {nombre}" if self.padre else f"<b>{nombre}</b>")
@@ -1872,7 +2006,8 @@ class Proyecto:
         caja.pack_start(arriba, False, False, 0)
         caja.pack_start(self.lbl_ruta, False, False, 0)
         caja.pack_start(self.lbl_estado, False, False, 0)
-        self.fila.add(caja)
+        self.caja_fila.pack_start(caja, True, True, 0)
+        self.fila.add(self.caja_fila)
         self.menu_fila = None
         self.fila.connect("button-press-event", self._click_fila)
         # Se puede arrastrar para cambiar el orden
@@ -1895,8 +2030,9 @@ class Proyecto:
             self.lbl_info.set_ellipsize(Pango.EllipsizeMode.END)
             self.lbl_info.set_text(f"rama {self.rama} ← {self.base}")
             barra.pack_start(self.lbl_info, True, True, 0)
-            borrar = self._boton("Borrar tarea", "user-trash-symbolic",
-                                 "Borra la carpeta de la tarea (y si quieres, su rama)", lambda *_: self.app.borrar_tarea(self))
+            borrar = tematizar(self._boton("Borrar tarea", "user-trash-symbolic",
+                                           "Borra la carpeta de la tarea (y si quieres, su rama)",
+                                           lambda *_: self.app.borrar_tarea(self)), "user-trash-symbolic")
             fusionar = self._boton(f"Fusionar en {self.base}", "object-select-symbolic",
                                    f"Hace merge de la rama {self.rama} en {self.base}, en la carpeta principal", lambda *_: self.fusionar())
             fusionar.get_style_context().add_class("suggested-action")
@@ -1914,7 +2050,8 @@ class Proyecto:
             quitar.connect("clicked", lambda *_: self.app.quitar_proyecto(self))
             barra.pack_end(quitar, False, False, 0)
 
-        self.btn_cerrar = Gtk.Button(label="Cerrar", tooltip_text="Detiene sus procesos. Al reabrir vuelve todo como estaba.")
+        self.btn_cerrar = tematizar(Gtk.Button(label="Cerrar", tooltip_text="Cerrar: detiene sus procesos. Al reabrir vuelve "
+                                                                     "todo como estaba."), "system-shutdown-symbolic")
         self.btn_cerrar.connect("clicked", lambda *_: self.cerrar(confirmar=True))
         carpeta = Gtk.Button.new_from_icon_name("folder-open-symbolic", Gtk.IconSize.BUTTON)
         carpeta.set_tooltip_text("Abrir la carpeta")
@@ -1993,6 +2130,7 @@ class Proyecto:
         caja = Gtk.Box()
         caja.get_style_context().add_class("linked")
         principal = self._boton(texto, icono, tip + " — sale al lado", lambda *_: self.agregar_panel(cmd, "h"))
+        tematizar(principal, "utilities-terminal-symbolic", "✳" if cmd == "claude" else None)
         menu = Gtk.Menu()
         for etiqueta, orientacion in ((f"{texto} al lado   →   (división vertical)", "h"),
                                       (f"{texto} abajo   ↓   (división horizontal)", "v")):
@@ -2006,7 +2144,8 @@ class Proyecto:
         return caja
 
     def _boton_comando(self):
-        boton = Gtk.MenuButton(label="Comando…", tooltip_text="Panel que ejecuta un comando (ej: npm run dev)")
+        boton = Gtk.MenuButton(label="Comando…", tooltip_text="Comando: un panel que ejecuta algo (ej: npm run dev)")
+        tematizar(boton, "system-run-symbolic")
         pop = Gtk.Popover()
         caja = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, margin=8)
         fila = Gtk.Box(spacing=6)
@@ -2040,15 +2179,45 @@ class Proyecto:
     def color_efectivo(self):
         return self.color or (self.padre.color if self.padre else None)
 
+    def aplicar_tema(self):
+        """Rústico: el punto de color al lado del nombre. Brisa: un avatar con iniciales y pestañas con íconos."""
+        brisa = TEMA["actual"] == "brisa"
+        destino = self.caja_fila if brisa else self.arriba
+        if self.punto.get_parent() is not destino:
+            self.punto.get_parent().remove(self.punto)
+            destino.pack_start(self.punto, False, False, 0)
+            destino.reorder_child(self.punto, 0)
+        self.punto.set_valign(Gtk.Align.CENTER)
+        iconos = (("terminales", "utilities-terminal-symbolic"), ("cambios", "document-edit-symbolic"))
+        for nombre, icono in iconos:
+            hijo = self.vistas.get_child_by_name(nombre)
+            if hijo:
+                # Sin ícono (Rústico) se muestra el título; GTK pide un GValue vacío, no None
+                self.vistas.child_set_property(hijo, "icon-name", icono if brisa else GObject.Value(GObject.TYPE_STRING))
+        self.aplicar_color()
+        for p in self.paneles:
+            p.aplicar_colores()
+
     def aplicar_color(self):
         c = self.color_efectivo()
-        pintar(self.fila, f"* {{ border-left: 5px solid {c}; }}" if c else None)
-        pintar(self.barra, f"* {{ border-top: 3px solid {c}; }}" if c else None)
         etiqueta = self.punto.get_child()
-        if c:
-            etiqueta.set_markup(f"<span foreground='{c}'>●</span>")
+        if TEMA["actual"] == "brisa":
+            pintar(self.fila, None)
+            pintar(self.barra, None)
+            tam = 22 if self.padre else 32
+            pintar(self.punto, f"* {{ background: {c or '#3a3a48'}; background-image: none; border: none; box-shadow: none; "
+                               f"border-radius: {tam}px; min-width: {tam}px; min-height: {tam}px; padding: 0; }}")
+            texto = (self.nombre[:1] if self.padre else iniciales(self.nombre)).upper()
+            etiqueta.set_markup(f"<span foreground='{'#15131c' if c else '#d9d6e6'}' weight='heavy' "
+                                f"size='{'x-small' if self.padre else 'small'}'>{GLib.markup_escape_text(texto)}</span>")
         else:
-            etiqueta.set_markup("<span alpha='35%'>○</span>")
+            pintar(self.punto, None)
+            pintar(self.fila, f"* {{ border-left: 5px solid {c}; }}" if c else None)
+            pintar(self.barra, f"* {{ border-top: 3px solid {c}; }}" if c else None)
+            if c:
+                etiqueta.set_markup(f"<span foreground='{c}'>●</span>")
+            else:
+                etiqueta.set_markup("<span alpha='35%'>○</span>")
         for p in self.paneles:
             p.pintar_cabecera(c)
 
@@ -5111,10 +5280,14 @@ class Notas:
             b.set_tooltip_text(ayuda)
             modos.pack_start(b, False, False, 0)
         self.btn_editar.connect("toggled", lambda b: self.sincronizando or self.poner_edicion(b.get_active()))
+        tematizar(self.btn_leer, "view-reveal-symbolic")
+        tematizar(self.btn_editar, "document-edit-symbolic")
         self.btn_claude = Gtk.Button(label="✨ A Claude", tooltip_text="Pasarle esta nota (o lo que marcaste) a un Claude abierto")
         self.btn_claude.connect("clicked", self._menu_claude)
         self.btn_nueva = Gtk.Button(label="+ Nota", tooltip_text="Nueva nota (Ctrl+N)")
         self.btn_nueva.connect("clicked", lambda *_: self.dialogo_nueva())
+        tematizar(self.btn_claude, glifo="✨")
+        tematizar(self.btn_nueva, "document-new-symbolic")
         self.btn_mas = Gtk.Button(image=Gtk.Image.new_from_icon_name("view-more-symbolic", Gtk.IconSize.BUTTON),
                                   tooltip_text="Más opciones")
         self.btn_mas.connect("clicked", self._menu_mas)
@@ -5226,17 +5399,32 @@ class Notas:
             GLib.idle_add(self._poner_barra_compacta, compacta)
 
     def _poner_barra_compacta(self, compacta):
+        self.lbl_estado.set_visible(not compacta)
+        if TEMA["actual"] == "brisa":
+            return False     # en Brisa ya son íconos
         self.btn_claude.set_label("✨" if compacta else "✨ A Claude")
         self.btn_nueva.set_label("+" if compacta else "+ Nota")
         self.lbl_estado.set_visible(not compacta)
         return False
 
+    def aplicar_tema(self):
+        fondo = TEMAS[TEMA["actual"]]["notas"]
+        pintar(self.texto, self.css_editor.replace("FONDO", fondo))
+        if self.web:
+            color = Gdk.RGBA()
+            color.parse(fondo)
+            self.web.set_background_color(color)
+            if self.rel and not self.editando and self.disco:
+                self.render(frac=self.frac)
+        self._poner_barra_compacta(self.compacta)
+
     def _preparar_editor(self):
         fuente = Pango.FontDescription.from_string(self.app.fuente)
         familia = fuente.get_family() or "Monospace"
         tam = max(9, fuente.get_size() // Pango.SCALE) if fuente.get_size() else 11
-        pintar(self.texto, f"textview {{ font-family: \"{familia}\"; font-size: {tam}pt; }} "
-                           "textview text { background-color: #1b1b22; color: #dcdde3; caret-color: #a48cf7; }")
+        self.css_editor = (f"textview {{ font-family: \"{familia}\"; font-size: {tam}pt; }} "
+                           "textview text { background-color: FONDO; color: #dcdde3; caret-color: #a48cf7; }")
+        pintar(self.texto, self.css_editor.replace("FONDO", TEMAS[TEMA["actual"]]["notas"]))
         buf = self.texto.get_buffer()
         for nivel, escala in zip(range(1, 7), (1.45, 1.28, 1.15, 1.06, 1.0, 1.0)):
             buf.create_tag(f"h{nivel}", weight=Pango.Weight.BOLD, scale=escala, foreground="#f3f3f8")
@@ -5287,7 +5475,7 @@ class Notas:
         ajustes.set_enable_developer_extras(False)
         ajustes.set_enable_write_console_messages_to_stdout(False)
         fondo = Gdk.RGBA()
-        fondo.parse("#1b1b22")
+        fondo.parse(TEMAS[TEMA["actual"]]["notas"])
         self.web.set_background_color(fondo)
         self.web.connect("decide-policy", self._politica)
         self.web.connect("context-menu", self._menu_web)
@@ -5714,7 +5902,7 @@ class Notas:
         if md and md.usa_mermaid and "mermaid.min.js" in self.libs:
             scripts += f'<script src="{_attr(self.libs["mermaid.min.js"].as_uri())}"></script>'
         datos = f' data-ancla="{_attr(_slug(ancla) if ancla else "")}" data-frac="{round(frac, 5) if frac else ""}"'
-        return (f'<!doctype html><html><head><meta charset="utf-8"><style>{CSS_NOTA.replace("MONO", mono)}</style></head>'
+        return (f'<!doctype html><html><head><meta charset="utf-8"><style>{CSS_NOTA.replace("MONO", mono).replace("--fondo:#1b1b22", "--fondo:" + TEMAS[TEMA["actual"]]["notas"])}</style></head>'
                 f'<body{datos}><article><h1 class="titulo-nota">{_esc(titulo)}</h1>{cuerpo}</article>{pie}'
                 f"{scripts}<script>{JS_NOTA}</script></body></html>")
 
@@ -7129,7 +7317,9 @@ class Orquesta(Gtk.Application):
         sesion = leer_json(SESION, {})
         ventana = sesion.get("ventana", {})
         self.escala = float(ventana.get("escala", 1.0))
+        TEMA["actual"] = ventana.get("tema") if ventana.get("tema") in TEMAS else "rustico"
         self._crear_ventana(ventana)
+        self.aplicar_tema(TEMA["actual"])
 
         for datos in leer_json(PROYECTOS, {}).get("proyectos", []):
             self._cargar_proyecto(datos)
@@ -7193,10 +7383,12 @@ class Orquesta(Gtk.Application):
                                                  image=Gtk.Image.new_from_icon_name("sidebar-show-symbolic", Gtk.IconSize.BUTTON))
         self.boton_explorador.connect("toggled", lambda b: self.explorador.poner_visible(b.get_active()))
         self.cabecera.pack_start(self.boton_explorador)
-        self.boton_notas = Gtk.ToggleButton(tooltip_text="Notas: tu vault de Obsidian para leer y editar (Ctrl+Shift+M)")
+        self.boton_notas = Gtk.ToggleButton(tooltip_text="Vault: tus notas de Obsidian para leer y editar (Ctrl+Shift+M)")
         caja_notas = Gtk.Box(spacing=5)
         caja_notas.pack_start(Gtk.Image.new_from_icon_name("accessories-dictionary-symbolic", Gtk.IconSize.BUTTON), False, False, 0)
-        caja_notas.pack_start(Gtk.Label(label="Notas"), False, False, 0)
+        self.lbl_boton_notas = Gtk.Label(label="Vault")
+        self.lbl_boton_notas.set_no_show_all(True)    # lo muestra (o no) el tema
+        caja_notas.pack_start(self.lbl_boton_notas, False, False, 0)
         self.boton_notas.add(caja_notas)
         self.boton_notas.connect("toggled", lambda b: self.notas.sincronizando or
                                  self.notas.poner_modo(self.notas.modo_previo if b.get_active() else "oculto"))
@@ -7206,6 +7398,7 @@ class Orquesta(Gtk.Application):
 
         self.division = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL)
         lateral = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
+        lateral.get_style_context().add_class("barra-lateral")
         self.lista = Gtk.ListBox(selection_mode=Gtk.SelectionMode.BROWSE)
         self.lista.set_sort_func(self._ordenar)
         self.lista.connect("row-selected", self._al_seleccionar)
@@ -7260,10 +7453,48 @@ class Orquesta(Gtk.Application):
         carpeta.connect("activate", lambda *_: Gtk.show_uri_on_window(self.win, DIR.as_uri(), Gtk.get_current_event_time()))
         alfabetico = Gtk.MenuItem(label="Ordenar proyectos de la A a la Z")
         alfabetico.connect("activate", lambda *_: self.ordenar_alfabeticamente())
-        for item in (alfabetico, Gtk.SeparatorMenuItem(), auto, atajos, carpeta):
+        tema = Gtk.MenuItem(label="Tema")
+        temas = Gtk.Menu()
+        grupo = None
+        self.items_tema = {}
+        for clave, datos in TEMAS.items():
+            item = Gtk.RadioMenuItem.new_with_label_from_widget(grupo, datos["nombre"])
+            grupo = grupo or item
+            item.set_active(clave == TEMA["actual"])
+            item.connect("toggled", lambda i, c=clave: i.get_active() and self.aplicar_tema(c))
+            temas.append(item)
+            self.items_tema[clave] = item
+        tema.set_submenu(temas)
+        for item in (tema, Gtk.SeparatorMenuItem(), alfabetico, Gtk.SeparatorMenuItem(), auto, atajos, carpeta):
             menu.append(item)
         menu.show_all()
         return Gtk.MenuButton(popup=menu, image=Gtk.Image.new_from_icon_name("open-menu-symbolic", Gtk.IconSize.BUTTON))
+
+    # --- temas ---
+    def aplicar_tema(self, nombre):
+        """Cambia el aspecto de toda la app al momento (sin reiniciar): CSS, íconos, avatares y colores de las terminales."""
+        TEMA["actual"] = nombre if nombre in TEMAS else "rustico"
+        brisa = TEMA["actual"] == "brisa"
+        pantalla = Gdk.Screen.get_default()
+        if brisa and not getattr(self, "proveedor_tema", None):
+            self.proveedor_tema = Gtk.CssProvider()
+            self.proveedor_tema.load_from_data(CSS_BRISA)
+            Gtk.StyleContext.add_provider_for_screen(pantalla, self.proveedor_tema, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 1)
+        elif not brisa and getattr(self, "proveedor_tema", None):
+            Gtk.StyleContext.remove_provider_for_screen(pantalla, self.proveedor_tema)
+            self.proveedor_tema = None
+        ctx = self.win.get_style_context()
+        (ctx.add_class if brisa else ctx.remove_class)("brisa")
+        self.lbl_boton_notas.set_visible(not brisa)
+        for b in list(BOTONES_TEMA):
+            vestir_boton(b)
+        for p in self.todos():
+            p.aplicar_tema()
+        self.notas.aplicar_tema()
+        item = getattr(self, "items_tema", {}).get(TEMA["actual"])
+        if item and not item.get_active():
+            item.set_active(True)
+        self.sesion_cambiada()
 
     # --- orden de la lista ---
     def _al_arrastrar_encima(self, lista, contexto, x, y, tiempo):
@@ -7356,7 +7587,7 @@ class Orquesta(Gtk.Application):
         p.pagina.show_all()
         p.contenido.set_visible_child_name("abierto" if p.abierto else "cerrado")
         p.refrescar_fila()
-        p.aplicar_color()
+        p.aplicar_tema()
 
     def _ocultar(self, p):
         if self.seleccionado() is p:
@@ -7767,7 +7998,7 @@ class Orquesta(Gtk.Application):
                  "Ctrl+Shift+X   maximizar / restaurar el panel\n"
                  "Ctrl+Shift+F   buscar en la terminal (Enter: anterior, Shift+Enter: siguiente)\n"
                  "Ctrl+Shift+L   mostrar / ocultar el explorador\n"
-                 "Ctrl+Shift+M   notas (tu vault de Obsidian)\n"
+                 "Ctrl+Shift+M   vault (tus notas de Obsidian)\n"
                  "  en las notas: Ctrl+E leer / editar · Ctrl+O buscar · Ctrl+N nueva\n"
                  "  Alt+← / Alt+→ atrás / adelante · [[ para enlazar otra nota\n"
                  "Alt+flechas   pasar al panel de al lado\n"
@@ -7901,7 +8132,7 @@ class Orquesta(Gtk.Application):
 
     # --- sesión ---
     def estado_sesion(self):
-        ventana = {"escala": round(self.escala, 3), "barra": self.division.get_position(),
+        ventana = {"escala": round(self.escala, 3), "barra": self.division.get_position(), "tema": TEMA["actual"],
                    "maximizada": self.win.is_maximized(),
                    "explorador": {"visible": self.explorador.visible, "pagina": self.explorador.paginas.get_visible_child_name(),
                                   "ancho": self.explorador.ancho()},
