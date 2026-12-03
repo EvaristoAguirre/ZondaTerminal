@@ -1,19 +1,20 @@
 #!/usr/bin/python3
-"""Orquesta: tus proyectos, cada uno con sus terminales y Claude Code, en una sola ventana.
+"""Orquesta: tus proyectos, cada uno con sus terminales y su agente de código (Claude Code,
+Codex o Gemini CLI), en una sola ventana.
 
 La sesión se guarda sola. Al volver a abrir (aunque hayas apagado la PC), cada proyecto
-vuelve con sus paneles, cada Claude retoma su conversación y cada terminal vuelve a su
+vuelve con sus paneles, cada agente retoma su conversación y cada terminal vuelve a su
 carpeta con lo que tenía en pantalla.
 
-Tareas: en un proyecto git, cada tarea es un `git worktree` con su propia rama, su Claude
-y su terminal. Así varios Claude trabajan a la vez sin pisarse. Cuando una tarea está
+Tareas: en un proyecto git, cada tarea es un `git worktree` con su propia rama, su agente
+y su terminal. Así varios agentes trabajan a la vez sin pisarse. Cuando una tarea está
 lista, se fusiona en la rama base y se borra.
 
 Datos en ~/.config/orquesta/ (o $ORQUESTA_DIR):
   proyectos.json   proyectos y sus tareas (compartido con el comando `orq`)
-  sesion.json      lo que tenías abierto: paneles, carpetas, conversaciones de Claude
+  sesion.json      lo que tenías abierto: paneles, carpetas, conversaciones de los agentes
   scroll/          lo que había en pantalla en cada terminal
-  eventos/         lo que reporta cada Claude (trabajando, te espera, pide permiso)
+  eventos/         lo que reporta cada agente (trabajando, te espera, pide permiso)
 Las carpetas de las tareas van en ~/orquesta-tareas/<proyecto>/<tarea> (o $ORQUESTA_TAREAS).
 """
 import datetime
@@ -41,36 +42,53 @@ SESION = DIR / "sesion.json"
 EVENTOS = DIR / "eventos"
 SCROLL = DIR / "scroll"
 HOOKS = DIR / "claude-hooks.json"
+GEMINI_SETTINGS = DIR / "gemini-settings.json"
 TAREAS = Path(os.environ.get("ORQUESTA_TAREAS") or HOME / "orquesta-tareas")
 SCRIPT = Path(__file__).resolve()
 AUTOSTART = Path(os.environ.get("XDG_CONFIG_HOME") or HOME / ".config") / "autostart" / "orquesta.desktop"
 
 
 # ---------------------------------------------------------------------------
-# Modo hook: lo ejecuta Claude Code en cada evento. Rápido y sin imprimir nada
+# Modo hook: lo ejecuta el agente en cada evento. Rápido y sin imprimir nada
 # (lo que imprime un hook de SessionStart/UserPromptSubmit le llega a Claude).
+#   orquesta --hook            Claude Code (hooks, JSON por stdin)
+#   orquesta --hook gemini     Gemini CLI (hooks, JSON por stdin; espera JSON en la salida)
+#   orquesta --hook codex JSON Codex (notify: el JSON llega como último argumento)
 # ---------------------------------------------------------------------------
 
 def modo_hook():
+    agente = sys.argv[2] if len(sys.argv) > 2 else "claude"
     try:
         panel = os.environ.get("ORQUESTA_PANE", "")
         if not re.fullmatch(r"[0-9a-f]{8,32}", panel):
             return
-        datos = json.load(sys.stdin)
+        if agente == "codex":
+            crudo = sys.argv[3] if len(sys.argv) > 3 else "{}"
+            datos = json.loads(crudo)
+            reenviar = os.environ.get("ORQUESTA_NOTIFY_CODEX")
+            if reenviar:   # el notify que ya tenías en ~/.codex/config.toml sigue funcionando
+                try:
+                    subprocess.Popen(json.loads(reenviar) + [crudo], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                     stderr=subprocess.DEVNULL, start_new_session=True)
+                except (OSError, ValueError, TypeError):
+                    pass
+            info = {"evento": datos.get("type"), "session_id": datos.get("thread-id"), "transcript": None,
+                    "mensaje": None, "tipo": None}
+        else:
+            datos = json.load(sys.stdin)
+            info = {"evento": datos.get("hook_event_name"), "session_id": datos.get("session_id"),
+                    "transcript": datos.get("transcript_path"), "mensaje": datos.get("message"),
+                    "tipo": datos.get("notification_type")}
+        info.update(agente=agente, t=time.time())
         EVENTOS.mkdir(parents=True, exist_ok=True)
-        info = {
-            "evento": datos.get("hook_event_name"),
-            "session_id": datos.get("session_id"),
-            "transcript": datos.get("transcript_path"),
-            "mensaje": datos.get("message"),
-            "tipo": datos.get("notification_type"),
-            "t": time.time(),
-        }
         tmp = EVENTOS / f".{panel}.tmp"
         tmp.write_text(json.dumps(info))
         tmp.replace(EVENTOS / f"{panel}.json")
     except Exception:
         pass
+    finally:
+        if agente == "gemini":
+            print("{}")   # Gemini lee la salida de sus hooks como JSON
 
 
 if __name__ == "__main__" and sys.argv[1:2] == ["--hook"]:
@@ -104,6 +122,18 @@ NOMBRE_VALIDO = re.compile(r"^[\w.-]+$")
 SHELL = os.environ.get("SHELL") or "/bin/bash"
 LINEAS_GUARDADAS = 3000
 EVENTOS_CLAUDE = ["SessionStart", "UserPromptSubmit", "PostToolUse", "Notification", "Stop", "SessionEnd"]
+EVENTOS_GEMINI = ["SessionStart", "BeforeAgent", "AfterAgent", "Notification", "SessionEnd"]
+# Agentes de código: cómo se llama cada uno, su comando y cómo se instala.
+AGENTES = {
+    "claude": {"nombre": "Claude", "largo": "Claude Code", "glifo": "✳", "bin": "claude",
+               "instalar": "curl -fsSL https://claude.ai/install.sh | bash", "web": "https://claude.com/claude-code"},
+    "codex": {"nombre": "Codex", "largo": "Codex CLI", "glifo": "◎", "bin": "codex",
+              "instalar": "npm install -g @openai/codex", "web": "https://developers.openai.com/codex/cli"},
+    "gemini": {"nombre": "Gemini", "largo": "Gemini CLI", "glifo": "✦", "bin": "gemini",
+               "instalar": "npm install -g @google/gemini-cli", "web": "https://geminicli.com"},
+}
+AGENTE = {"defecto": "claude"}   # el de los proyectos que no eligieron otro (menú ☰ → Agente por defecto)
+GIRANDO = set("⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏⠁⠂⠄⡀⢀⠠⠐⠈")
 PREPARACION = [  # si el proyecto tiene este archivo, se sugiere este comando para preparar cada tarea
     ("pnpm-lock.yaml", "pnpm install"), ("yarn.lock", "yarn install"), ("bun.lock", "bun install"),
     ("bun.lockb", "bun install"), ("package-lock.json", "npm install"), ("uv.lock", "uv sync"),
@@ -311,10 +341,77 @@ def bonita(ruta):
     return "~" + ruta[len(h):] if ruta == h or ruta.startswith(h + "/") else ruta
 
 
+def agente_de(cmd):
+    """Qué agente corre este comando ("claude", "codex", "gemini"), o None si es otra cosa."""
+    partes = cmd.split()
+    nombre = os.path.basename(partes[0]) if partes else ""
+    return next((clave for clave, a in AGENTES.items() if a["bin"] == nombre), None)
+
+
 def tipo_de(cmd):
     if not cmd.strip():
         return "terminal"
-    return "claude" if cmd.split()[0] == "claude" else "comando"
+    return "agente" if agente_de(cmd) else "comando"
+
+
+def nombre_agente(clave):
+    return AGENTES.get(clave or "claude", AGENTES["claude"])["nombre"]
+
+
+_RUTAS_AGENTES = {}
+
+
+def ruta_agente(clave, refrescar=False):
+    """Dónde está instalado el agente (con el PATH de tus terminales), o None si no está."""
+    guardada = _RUTAS_AGENTES.get(clave)
+    if refrescar or clave not in _RUTAS_AGENTES or (guardada and not os.path.exists(guardada)):
+        _RUTAS_AGENTES[clave] = shutil.which(AGENTES[clave]["bin"], path=entorno_interactivo().get("PATH"))
+    return _RUTAS_AGENTES[clave]
+
+
+def estado_por_titulo(titulo):
+    """Codex y Gemini muestran en el título de la terminal en qué están: algo girando (o ✦) = trabajando,
+    "Action Required" (o ✋) = te pide permiso, cualquier otra cosa = quieto."""
+    t = (titulo or "").strip()
+    if not t:
+        return None
+    if "Action Required" in t or t.startswith("✋"):
+        return "atencion"
+    if t[0] in GIRANDO or t.startswith("✦"):
+        return "trabajando"
+    return "quieto"
+
+
+def hogar_codex():
+    return Path(os.environ.get("CODEX_HOME") or HOME / ".codex")
+
+
+def conversacion_codex(sid):
+    """¿Codex tiene guardada esa conversación? (se retoma con `codex resume <id>`)"""
+    if not sid or not re.fullmatch(r"[0-9a-fA-F-]{8,64}", sid):
+        return False
+    return any((hogar_codex() / "sessions").glob(f"*/*/*/rollout-*-{sid}.jsonl"))
+
+
+def notify_codex_original():
+    """El `notify` que tengas en ~/.codex/config.toml: Orquesta pone el suyo y le reenvía el aviso al tuyo."""
+    try:
+        import tomllib
+        with open(hogar_codex() / "config.toml", "rb") as f:
+            valor = tomllib.load(f).get("notify")
+    except Exception:
+        return None
+    return valor if isinstance(valor, list) and valor and all(isinstance(x, str) for x in valor) else None
+
+
+def pedido_agente(agente, prompt):
+    """Un pedido de una sola vez, sin herramientas y sin guardar la conversación: (argv, texto que va por stdin)."""
+    if agente == "codex":
+        return ["codex", "exec", "--skip-git-repo-check", "--ephemeral", "-s", "read-only", "--color", "never",
+                "-c", 'model_reasoning_effort="low"'], prompt
+    if agente == "gemini":
+        return ["gemini", "-m", "flash", "-o", "text", "-p", "Responde a lo de arriba."], prompt
+    return ["claude", "-p", "--model", "haiku", "--no-session-persistence", "--tools", "", "--strict-mcp-config"], prompt
 
 
 def plural(n, palabra):
@@ -373,6 +470,22 @@ def escribir_hooks():
             entrada["matcher"] = "*"
         hooks[evento] = [entrada]
     escribir_json(HOOKS, {"hooks": hooks})
+
+
+def escribir_hooks_gemini():
+    """Settings de sistema para Gemini CLI (solo en los paneles de Orquesta, vía GEMINI_CLI_SYSTEM_SETTINGS_PATH):
+    los de /etc/gemini-cli si los tienes, más unos hooks que le avisan a Orquesta en qué está."""
+    original = Path(os.environ.get("GEMINI_CLI_SYSTEM_SETTINGS_PATH") or "/etc/gemini-cli/settings.json")
+    datos = leer_json(original, {}) if original != GEMINI_SETTINGS else {}
+    datos = datos if isinstance(datos, dict) else {}
+    hooks = datos.get("hooks") if isinstance(datos.get("hooks"), dict) else {}
+    comando = f"{shlex.quote(sys.executable)} {shlex.quote(str(SCRIPT))} --hook gemini"
+    for evento in EVENTOS_GEMINI:
+        lista = [h for h in hooks.get(evento) or [] if isinstance(h, dict)]
+        lista.append({"matcher": "*", "hooks": [{"type": "command", "name": "orquesta", "command": comando, "timeout": 10000}]})
+        hooks[evento] = lista
+    datos["hooks"] = hooks
+    escribir_json(GEMINI_SETTINGS, datos)
 
 
 # --- git ---
@@ -610,11 +723,12 @@ class Panel:
         self.id = datos.get("id") or uuid.uuid4().hex[:12]
         self.cmd = datos.get("cmd", "")
         self.tipo = tipo_de(self.cmd)
+        self.agente = agente_de(self.cmd)
         self.cwd = datos.get("cwd") or proyecto.ruta
-        self.sesion_claude = datos.get("claude_session")
+        self.sesion_agente = datos.get("sesion") or datos.get("claude_session")
         self.transcript = datos.get("transcript")
         self.continuar = bool(datos.get("continuar"))
-        self.inicial = datos.get("inicial")  # se usa solo la primera vez: instrucción para Claude o comando de preparación
+        self.inicial = datos.get("inicial")  # se usa solo la primera vez: instrucción para el agente o comando de preparación
         self.estado = "inactivo"
         self.pid = None
         self.terminado = False
@@ -648,8 +762,8 @@ class Panel:
             (None, None),
             ("Terminal al lado   (Ctrl+Shift+E)", lambda *_: self.proyecto.dividir(self, "h")),
             ("Terminal abajo   (Ctrl+Shift+O)", lambda *_: self.proyecto.dividir(self, "v")),
-            ("Claude al lado", lambda *_: self.proyecto.dividir(self, "h", "claude")),
-            ("Claude abajo", lambda *_: self.proyecto.dividir(self, "v", "claude")),
+            ("Agente al lado", lambda *_: self.proyecto.dividir(self, "h", self.proyecto.cmd_agente())),
+            ("Agente abajo", lambda *_: self.proyecto.dividir(self, "v", self.proyecto.cmd_agente())),
             (None, None),
             ("Maximizar / restaurar   (Ctrl+Shift+X)", lambda *_: self.proyecto.alternar_zoom(self)),
             ("Cerrar panel   (Ctrl+Shift+W)", lambda *_: self.proyecto.cerrar_panel(self)),
@@ -659,6 +773,8 @@ class Panel:
                 item.connect("activate", fn)
             menu.append(item)
         menu.show_all()
+        self.items_agente = [i for i in menu.get_children() if (i.get_label() or "").startswith("Agente ")]
+        self.nombrar_agente()
         mas = Gtk.MenuButton(popup=menu, relief=Gtk.ReliefStyle.NONE, tooltip_text="Dividir, maximizar, cerrar",
                              image=Gtk.Image.new_from_icon_name("view-more-symbolic", Gtk.IconSize.MENU))
         self.lupa = Gtk.Button.new_from_icon_name("edit-find-symbolic", Gtk.IconSize.MENU)
@@ -689,6 +805,11 @@ class Panel:
         t.connect("focus-in-event", self._al_enfocar)
         t.connect("key-press-event", self._tecla)
         t.connect("button-press-event", self._click)
+        if hasattr(Vte, "TERMPROP_XTERM_TITLE"):
+            t.connect("termprop-changed", lambda term, nombre: nombre == Vte.TERMPROP_XTERM_TITLE
+                      and self._al_cambiar_titulo(term.get_termprop_string(nombre)[0]))
+        else:
+            t.connect("window-title-changed", lambda term: self._al_cambiar_titulo(term.get_window_title()))
 
         cuerpo = Gtk.Box()
         cuerpo.pack_start(t, True, True, 0)
@@ -834,8 +955,17 @@ class Panel:
             return True
         return False
 
+    def nombrar_agente(self):
+        """Los ítems «Claude al lado / abajo» del menú dicen el agente del proyecto."""
+        nombre = nombre_agente(self.proyecto.agente)
+        for item, donde in zip(self.items_agente, ("al lado", "abajo")):
+            item.set_label(f"{nombre} {donde}")
+
     def actualizar_cabecera(self):
-        nombre = {"claude": "✳ Claude", "terminal": "terminal"}.get(self.tipo, self.cmd)
+        if self.tipo == "agente":
+            nombre = f"{AGENTES[self.agente]['glifo']} {AGENTES[self.agente]['nombre']}"
+        else:
+            nombre = "terminal" if self.tipo == "terminal" else self.cmd
         carpeta = bonita(self.cwd_actual())
         maximizado = "⤢ maximizado   ·   " if self.proyecto.zoom is self else ""
         self.titulo.set_text(f"{maximizado}{nombre}   ·   {carpeta}")
@@ -843,7 +973,7 @@ class Panel:
         ctx = self.estado_lbl.get_style_context()
         for e in ("trabajando", "atencion", "listo"):
             ctx.remove_class(f"estado-{e}")
-        if self.tipo == "claude" and self.estado in textos:
+        if self.tipo == "agente" and self.estado in textos:
             ctx.add_class(f"estado-{self.estado}")
             self.estado_lbl.set_text("● " + textos[self.estado])
         else:
@@ -856,30 +986,58 @@ class Panel:
             if inicial:
                 return [SHELL, "-ic", f"{inicial}; exec {shlex.quote(SHELL)}"]
             return [SHELL]
-        if self.tipo == "claude":
-            base = f"{self.cmd} --settings {shlex.quote(str(HOOKS))}"
-            prompt = f" {shlex.quote(inicial)}" if inicial else ""
-            if self.sesion_claude and self.transcript and Path(self.transcript).exists():
-                linea = f"{base} --resume {shlex.quote(self.sesion_claude)}{prompt}"
-            elif inicial:
-                linea = base + prompt
-            elif self.continuar:
-                # Primera vez en este proyecto: retoma la última conversación que tenías ahí.
-                linea = f"{base} --continue || {{ clear; {base}; }}"
-            else:
-                linea = base
+        if self.tipo == "agente":
+            linea = self._linea_agente(inicial)
             self.continuar = False
         else:
             linea = self.cmd
         # -i carga tu ~/.bashrc (nvm, PATH, proxies). Al terminar queda una terminal abierta.
         return [SHELL, "-ic", f"{linea}; exec {shlex.quote(SHELL)}"]
 
+    def _linea_agente(self, inicial):
+        """El comando que abre el agente: retomando su conversación si había una, o con una instrucción inicial."""
+        try:
+            partes = shlex.split(self.cmd)
+        except ValueError:
+            partes = self.cmd.split()
+        exe, resto = shlex.quote(partes[0]), "".join(" " + shlex.quote(x) for x in partes[1:])
+        sid = self.sesion_agente
+        if self.agente == "codex":
+            # notify: Codex avisa al terminar cada turno (y así sabemos su id para retomarla después)
+            opciones = resto + " -c " + shlex.quote("notify=" + json.dumps([sys.executable, str(SCRIPT), "--hook", "codex"]))
+            prompt = f" {shlex.quote(inicial)}" if inicial else ""
+            if sid and conversacion_codex(sid):
+                return f"{exe} resume{opciones} {shlex.quote(sid)}{prompt}"
+            if self.continuar and not inicial:
+                return f"{exe} resume --last{opciones}"   # si no había ninguna ahí, empieza una nueva
+            return f"{exe}{opciones}{prompt}"
+        if self.agente == "gemini":
+            base = exe + resto
+            prompt = f" --prompt-interactive {shlex.quote(inicial)}" if inicial else ""
+            if sid and (not self.transcript or Path(self.transcript).exists()):
+                return f"{base} --resume {shlex.quote(sid)}{prompt}"
+            if self.continuar and not inicial:
+                return f"{base} --resume latest || {{ clear; {base}; }}"
+            return base + prompt
+        base = f"{exe}{resto} --settings {shlex.quote(str(HOOKS))}"
+        prompt = f" {shlex.quote(inicial)}" if inicial else ""
+        if sid and self.transcript and Path(self.transcript).exists():
+            return f"{base} --resume {shlex.quote(sid)}{prompt}"
+        if inicial or not self.continuar:
+            return base + prompt
+        # Primera vez en este proyecto: retoma la última conversación que tenías ahí.
+        return f"{base} --continue || {{ clear; {base}; }}"
+
     def arrancar(self):
-        if self.tipo != "claude":
+        if self.tipo != "agente":
             self._restaurar_pantalla()
         ruta = self.proyecto.ruta
         cwd = self.cwd if os.path.isdir(self.cwd) else (ruta if os.path.isdir(ruta) else str(HOME))
         env = [f"ORQUESTA_PANE={self.id}", f"ORQUESTA_PROYECTO={self.proyecto.clave}", f"ORQUESTA_DIR={DIR}"]
+        if self.agente == "gemini":
+            env.append(f"GEMINI_CLI_SYSTEM_SETTINGS_PATH={GEMINI_SETTINGS}")
+        elif self.agente == "codex" and notify_codex_original():
+            env.append("ORQUESTA_NOTIFY_CODEX=" + json.dumps(notify_codex_original()))
         self.terminado = False
         self.inicio = time.time()
         self.term.spawn_async(Vte.PtyFlags.DEFAULT, cwd, self.argv(), env, GLib.SpawnFlags.DEFAULT,
@@ -904,7 +1062,7 @@ class Panel:
         self.term.feed(f"\x1b[2m{bloque}\x1b[0m\r\n\x1b[2;3m── restaurado de la sesión del {cuando} ──\x1b[0m\r\n".encode())
 
     def guardar_pantalla(self, forzar=False):
-        if self.tipo == "claude" or not (self.sucio or forzar):
+        if self.tipo == "agente" or not (self.sucio or forzar):
             return
         try:
             flujo = Gio.MemoryOutputStream.new_resizable()
@@ -928,7 +1086,7 @@ class Panel:
         return self.cwd
 
     def leer_evento(self):
-        """Lee lo último que reportó el Claude de este panel (vía hooks). Devuelve True si cambió."""
+        """Lee lo último que reportó el agente de este panel (hooks o notify). Devuelve True si cambió."""
         archivo = EVENTOS / f"{self.id}.json"
         try:
             mtime = archivo.stat().st_mtime
@@ -938,46 +1096,67 @@ class Panel:
             return False
         self.mtime_evento = mtime
         info = leer_json(archivo, {})
+        if info.get("agente", "claude") != self.agente:
+            return False   # lo dejó otro agente que corrió en este panel
         if info.get("session_id"):
-            self.sesion_claude = info["session_id"]
+            self.sesion_agente = info["session_id"]
             self.transcript = info.get("transcript")
-        anterior = self.estado
-        evento = info.get("evento")
-        if evento in ("UserPromptSubmit", "PostToolUse"):
-            self.estado = "trabajando"
-        elif evento == "Stop":
-            self.estado = "listo"
+        evento, nuevo = info.get("evento"), self.estado
+        if evento in ("UserPromptSubmit", "PostToolUse", "BeforeAgent"):
+            nuevo = "trabajando"
+        elif evento in ("Stop", "AfterAgent", "agent-turn-complete"):
+            nuevo = "listo"
         elif evento == "Notification":
             esperando = info.get("tipo") == "idle_prompt" or "waiting for your input" in (info.get("mensaje") or "")
-            self.estado = "listo" if esperando else "atencion"
+            nuevo = "listo" if esperando else "atencion"
         elif evento in ("SessionStart", "SessionEnd"):
-            self.estado = "inactivo"
-        if self.estado != anterior:
-            self.proyecto.cambio_estado_claude(self, anterior, info.get("mensaje"))
+            nuevo = "inactivo"
+        self.poner_estado(nuevo, info.get("mensaje"))
         self.actualizar_cabecera()
         return True
 
+    def poner_estado(self, nuevo, mensaje=None):
+        if nuevo == self.estado:
+            return False
+        anterior, self.estado = self.estado, nuevo
+        self.proyecto.cambio_estado_agente(self, anterior, mensaje)
+        self.actualizar_cabecera()
+        return True
+
+    def _al_cambiar_titulo(self, titulo):
+        """Codex y Gemini dicen en el título de la terminal si están trabajando o esperando un permiso."""
+        if self.tipo != "agente" or self.agente == "claude" or self.terminado:
+            return False
+        nuevo = estado_por_titulo(titulo)
+        if nuevo == "quieto":
+            nuevo = "listo" if self.estado in ("trabajando", "atencion") else None
+        if nuevo:
+            self.poner_estado(nuevo)
+        return False
+
     def a_dict(self):
         return {"id": self.id, "cmd": self.cmd, "cwd": self.cwd_actual(),
-                "claude_session": self.sesion_claude, "transcript": self.transcript,
+                "sesion": self.sesion_agente, "transcript": self.transcript,
                 "continuar": self.continuar, "inicial": self.inicial}
 
-    def claude_vivo(self):
-        """¿Hay un Claude corriendo en este panel? (si salió de Claude, ahí hay una terminal normal)."""
-        if not self.pid or self.terminado:
+    def agente_vivo(self):
+        """¿Hay un agente corriendo en este panel? (si salió de él, ahí hay una terminal normal)."""
+        if not self.pid or self.terminado or not self.agente:
             return False
+        nombre = AGENTES[self.agente]["bin"].encode()
+        nombres = {nombre, nombre + b".js", nombre + b".mjs"}   # los de npm corren como `node …/codex.js`
         for pid in procesos_de_sesion(self.pid):
             try:
                 with open(f"/proc/{pid}/cmdline", "rb") as f:
                     args = f.read().split(b"\0")
             except OSError:
                 continue
-            if any(os.path.basename(a) == b"claude" for a in args[:2]):
+            if any(os.path.basename(a) in nombres for a in args[:3]):
                 return True
         return False
 
     def matar(self):
-        """Cierra todo lo que corre en este panel. Claude ignora el cierre de la terminal, así que hay que avisarle."""
+        """Cierra todo lo que corre en este panel. Los agentes ignoran el cierre de la terminal, así que hay que avisarles."""
         if not self.pid:
             return
         for pid in procesos_de_sesion(self.pid):
@@ -1006,7 +1185,7 @@ class Panel:
     def _al_cambiar(self, *_):
         self.sucio = True
         # Lo que sale al arrancar (bashrc, pantalla restaurada, primeras líneas) no cuenta como novedad.
-        if time.time() - self.inicio > 8 and self.tipo != "claude":
+        if time.time() - self.inicio > 8 and self.tipo != "agente":
             self.proyecto.marcar_actividad()
 
     def enfocar(self):
@@ -1200,7 +1379,7 @@ class SelectorRamas:
 
 # ---------------------------------------------------------------------------
 # Vista "Cambios": el diff del proyecto o tarea, con comentarios por línea que
-# se le mandan a Claude.
+# se le mandan al agente del proyecto.
 # ---------------------------------------------------------------------------
 
 class Revisor:
@@ -1214,6 +1393,16 @@ class Revisor:
         self.archivo = None      # ruta del archivo que se está viendo
         self.lineas = []         # por cada línea del diff: (archivo, nro_viejo, nro_nuevo, signo, texto) o None
         self._crear_widgets()
+        self.nombrar_agente()
+
+    def nombrar_agente(self):
+        """Los botones dicen el agente del proyecto (Claude, Codex o Gemini)."""
+        nombre = nombre_agente(self.p.agente)
+        self.btn_enviar.set_label(f"Enviar a {nombre}")
+        self.btn_claude.set_label(f"✨ Mensaje con {nombre}")
+        quien = {"claude": "Claude (Haiku)", "codex": "Codex", "gemini": "Gemini (Flash)"}[self.p.agente]
+        self.btn_claude.set_tooltip_text(f"{quien} escribe el mensaje mirando los cambios marcados.\n"
+                                         "Lo puedes corregir antes de confirmar. Gasta muy poco.")
 
     def _crear_widgets(self):
         self.caja = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL)
@@ -1276,8 +1465,9 @@ class Revisor:
         self.zona.get_style_context().add_class("zona-comentarios")
         cab = Gtk.Box(spacing=6, margin=6)
         self.lbl_comentarios = Gtk.Label(xalign=0, margin_start=4)
-        enviar = Gtk.Button(label="Enviar a Claude", image=Gtk.Image.new_from_icon_name("mail-send-symbolic", Gtk.IconSize.BUTTON),
-                            always_show_image=True, tooltip_text="Le pega los comentarios al Claude de este proyecto y los envía")
+        enviar = self.btn_enviar = Gtk.Button(
+            label="Enviar", image=Gtk.Image.new_from_icon_name("mail-send-symbolic", Gtk.IconSize.BUTTON),
+            always_show_image=True, tooltip_text="Le pega los comentarios al agente de este proyecto y los envía")
         enviar.get_style_context().add_class("suggested-action")
         enviar.connect("clicked", lambda *_: self.enviar())
         descartar = Gtk.Button(label="Descartar")
@@ -1335,9 +1525,7 @@ class Revisor:
         self.mensaje.get_buffer().connect("changed", lambda b: pista.set_visible(b.get_char_count() == 0))
 
         botones = Gtk.Box(spacing=6)
-        self.btn_claude = Gtk.Button(label="✨ Mensaje con Claude",
-                                     tooltip_text="Claude (Haiku) escribe el mensaje mirando los cambios marcados.\n"
-                                                  "Lo puedes corregir antes de confirmar. Gasta muy poco.")
+        self.btn_claude = Gtk.Button(label="✨ Mensaje")
         self.btn_claude.connect("clicked", lambda *_: self.generar_mensaje())
         commit = Gtk.Box()
         commit.get_style_context().add_class("linked")
@@ -1480,7 +1668,7 @@ class Revisor:
         raiz = self.raiz()
         mensaje = self._texto_mensaje()
         if not mensaje:
-            self.lbl_resultado.set_text("Escribe un mensaje (o pídeselo a Claude).")
+            self.lbl_resultado.set_text(f"Escribe un mensaje (o pídeselo a {nombre_agente(self.p.agente)}).")
             self.mensaje.grab_focus()
             return
         hay_marcados = subprocess.run(["git", "-C", raiz, "diff", "--cached", "--quiet"]).returncode == 1
@@ -1512,7 +1700,7 @@ class Revisor:
         self.app.correr(raiz, ["git", "commit", "-F", "-"], fin, entrada=mensaje + "\n")
 
     def generar_mensaje(self):
-        """Le pide a Claude (Haiku, sin herramientas y sin guardar la conversación) un mensaje para el commit."""
+        """Le pide al agente del proyecto (sin herramientas y sin guardar la conversación) un mensaje para el commit."""
         raiz = self.raiz()
         diff = salida_de(["git", "-C", raiz, "diff", "--cached", "--no-color"])
         cuales = "los cambios marcados"
@@ -1531,7 +1719,11 @@ class Revisor:
                   "Responde SOLO con el mensaje, sin comillas, sin bloques de código y sin explicaciones. "
                   "Primera línea de menos de 72 caracteres; si hace falta, una línea en blanco y un cuerpo breve.\n\n"
                   f"Commits anteriores:\n{estilo or '(todavía no hay)'}\n\nCambios ({cuales}):\n{diff[:60000]}")
-        self._ocupado(True, f"Claude está leyendo {cuales}…")
+        agente = self.p.agente
+        nombre = nombre_agente(agente)
+        if not ruta_agente(agente, refrescar=True):
+            return self.app.ofrecer_instalar(agente, self.p)
+        self._ocupado(True, f"{nombre} está leyendo {cuales}…")
 
         def fin(ok, salida):
             self._ocupado(False)
@@ -1540,14 +1732,14 @@ class Revisor:
                 texto = texto.split("\n", 1)[1].strip()
             if not ok or not texto:
                 self.lbl_resultado.set_text("")
-                self.app.aviso_salida("Claude no pudo escribir el mensaje", salida or "Sin respuesta.")
+                self.app.aviso_salida(f"{nombre} no pudo escribir el mensaje", salida or "Sin respuesta.")
                 return
             self.mensaje.get_buffer().set_text(texto)
             self.lbl_resultado.set_text("Revisa el mensaje y confirma con Commit (Ctrl+Enter).")
             self.mensaje.grab_focus()
 
-        self.app.correr(raiz, ["claude", "-p", "--model", "haiku", "--no-session-persistence", "--tools", "",
-                               "--strict-mcp-config"], fin, entrada=prompt)
+        argv, entrada = pedido_agente(agente, prompt)
+        self.app.correr(raiz, argv, fin, entrada=entrada, solo_stdout=True)
 
     # --- datos de git ---
     def raiz(self):
@@ -1853,7 +2045,7 @@ class Revisor:
         if not n:
             self.zona.hide()
             return
-        self.lbl_comentarios.set_markup(f"<b>{plural(n, 'comentario')}</b> para Claude")
+        self.lbl_comentarios.set_markup(f"<b>{plural(n, 'comentario')}</b> para {nombre_agente(self.p.agente)}")
         for c in self.p.comentarios:
             fila = Gtk.ListBoxRow()
             fila.comentario = c
@@ -1883,7 +2075,7 @@ class Revisor:
 
     def _descartar(self):
         if self.p.comentarios and self.app.confirmar(f"¿Descartar {plural(len(self.p.comentarios), 'comentario')}?",
-                                                     "No se le envían a Claude.", "Descartar"):
+                                                     f"No se le envían a {nombre_agente(self.p.agente)}.", "Descartar"):
             self.p.comentarios.clear()
             self.refrescar_comentarios()
             self.marcar_comentadas()
@@ -1904,17 +2096,15 @@ class Revisor:
                 break
 
     def enviar(self):
-        """Pega los comentarios en el Claude del proyecto y los envía."""
+        """Pega los comentarios en el agente del proyecto y los envía."""
         if not self.p.comentarios:
             return
         if not self.p.abierto:
             self.p.abrir()
         mensaje = mensaje_revision(self.p.comentarios)
-        claudes = [x for x in self.p.paneles if x.tipo == "claude"]
-        orden = ([self.p.ultimo_foco] if self.p.ultimo_foco in claudes else []) + claudes
-        panel = next((x for x in orden if x.claude_vivo()), None)
+        panel = self.p.panel_agente()
         if panel and panel.estado == "atencion":
-            return self.app.aviso("Claude está esperando que le des un permiso",
+            return self.app.aviso(f"{nombre_agente(panel.agente)} está esperando que le des un permiso",
                                   "Respóndele primero en su terminal y vuelve a enviar los comentarios.")
         self.p.mostrar_vista("terminales")
         if panel:
@@ -1922,10 +2112,11 @@ class Revisor:
             GLib.timeout_add(500, lambda: panel.term.feed_child(b"\r") and False)
             GLib.idle_add(panel.enfocar)
         else:
-            # No hay ningún Claude corriendo: abre uno que retome la conversación del proyecto (si había) con este mensaje.
-            anterior = next((x for x in orden if x.sesion_claude), None)
-            extra = {"claude_session": anterior.sesion_claude, "transcript": anterior.transcript} if anterior else {}
-            self.p.agregar_panel("claude", inicial=mensaje, **extra)
+            # No hay ningún agente corriendo: abre uno que retome la conversación del proyecto (si había) con este mensaje.
+            anterior = next((x for x in self.p.paneles_agente() if x.sesion_agente and x.agente == self.p.agente), None)
+            extra = {"sesion": anterior.sesion_agente, "transcript": anterior.transcript} if anterior else {}
+            if not self.p.agregar_panel(self.p.cmd_agente(), inicial=mensaje, **extra):
+                return   # no está instalado: los comentarios quedan para después
         self.p.comentarios.clear()
         self.refrescar_comentarios()
         self.marcar_comentadas()
@@ -1943,7 +2134,8 @@ class Proyecto:
         self.padre = padre
         self.nombre = datos["nombre"]
         self.ruta = datos["ruta"]
-        self.plantilla = datos.get("paneles") or (["claude", ""] if padre else ["claude"])
+        self.plantilla = datos.get("paneles") or (["claude", ""] if padre else ["claude"])   # "claude" = su agente
+        self.agente_propio = datos.get("agente") if datos.get("agente") in AGENTES else None
         self.rama = datos.get("rama")
         self.base = datos.get("base")
         self.worktree = datos.get("worktree") or self.ruta
@@ -1954,12 +2146,12 @@ class Proyecto:
         self.guardados = []      # paneles de la última sesión, para cuando se reabra
         self.abierto = False
         self.actividad = False   # hubo salida mientras no lo mirabas
-        self.no_visto = False    # Claude terminó y no lo viste
+        self.no_visto = False    # el agente terminó y no lo viste
         self.ultimo_foco = None
         self.resumen_git = ""
         self.commits = 0
         self._git_en_curso = False
-        self.comentarios = []    # comentarios de revisión pendientes de enviar a Claude
+        self.comentarios = []    # comentarios de revisión pendientes de enviar al agente
         self.revisor = None
         self.selector_rama = None
         self.raiz = None         # árbol de divisiones con los paneles abiertos
@@ -1972,11 +2164,109 @@ class Proyecto:
         datos = {"nombre": self.nombre, "ruta": self.ruta, "paneles": self.plantilla}
         if self.color:
             datos["color"] = self.color
+        if self.agente_propio:
+            datos["agente"] = self.agente_propio
         if self.padre:
             datos.update(rama=self.rama, base=self.base, worktree=self.worktree)
         elif self.tareas:
             datos["tareas"] = [t.a_json() for t in self.tareas]
         return datos
+
+    # --- agente (Claude Code, Codex o Gemini CLI) ---
+    @property
+    def agente(self):
+        """El que elegiste para este proyecto; si no elegiste, el del proyecto padre (en tareas) o el de por defecto."""
+        if self.agente_propio:
+            return self.agente_propio
+        return self.padre.agente if self.padre else AGENTE["defecto"]
+
+    def cmd_agente(self):
+        return AGENTES[self.agente]["bin"]
+
+    def paneles_agente(self):
+        """Los paneles con un agente, empezando por el que usaste último."""
+        lista = [x for x in self.paneles if x.tipo == "agente"]
+        return ([self.ultimo_foco] if self.ultimo_foco in lista else []) + [x for x in lista if x is not self.ultimo_foco]
+
+    def panel_agente(self):
+        """El agente que está corriendo en este proyecto (el último que usaste), o None."""
+        return next((x for x in self.paneles_agente() if x.agente_vivo()), None)
+
+    def elegir_agente(self, clave):
+        if clave == self.agente and self.agente_propio:
+            return
+        if not ruta_agente(clave, refrescar=True):
+            return self.app.ofrecer_instalar(clave, self)
+        self.agente_propio = clave
+        self.nombrar_agente()
+        self.app._guardar_proyectos()
+
+    def nombrar_agente(self):
+        """Pone el nombre del agente en los botones y menús (al cambiarlo)."""
+        a = AGENTES[self.agente]
+        b = self.boton_agente
+        b._tema = (a["nombre"], b._tema[1], b._tema[2], a["glifo"])
+        b.set_tooltip_text(f"Nuevo panel con {a['largo']} — sale al lado")
+        vestir_boton(b)
+        for panel in self.paneles:
+            panel.nombrar_agente()
+        if self.revisor:
+            self.revisor.nombrar_agente()
+            self.revisor.refrescar_comentarios()
+        for t in self.tareas:
+            if not t.agente_propio:
+                t.nombrar_agente()
+
+    def quien_trabaja(self):
+        nombres = sorted({nombre_agente(p.agente) for p in self.paneles if p.agente and p.estado == "trabajando"})
+        return " y ".join(nombres) or "Un agente"
+
+    def _boton_agente(self):
+        """El botón del agente del proyecto, con una flecha para elegir dónde sale y qué agente usar."""
+        a = AGENTES[self.agente]
+        caja = Gtk.Box()
+        caja.get_style_context().add_class("linked")
+        principal = self.boton_agente = self._boton(a["nombre"], "list-add-symbolic", f"Nuevo panel con {a['largo']} — sale al lado",
+                                                    lambda *_: self.agregar_panel(self.cmd_agente(), "h"))
+        tematizar(principal, "utilities-terminal-symbolic", a["glifo"])
+        self.botones_barra.append(principal)
+        flecha = Gtk.Button(image=Gtk.Image.new_from_icon_name("pan-down-symbolic", Gtk.IconSize.BUTTON),
+                            tooltip_text="Dónde sale, y qué agente usa este proyecto (Claude, Codex o Gemini)")
+        flecha.connect("clicked", self._menu_agente)
+        caja.pack_start(principal, False, False, 0)
+        caja.pack_start(flecha, False, False, 0)
+        return caja
+
+    def _menu_agente(self, boton):
+        menu = Gtk.Menu()
+        actual = AGENTES[self.agente]["nombre"]
+        for etiqueta, o in ((f"{actual} al lado   →   (división vertical)", "h"),
+                            (f"{actual} abajo   ↓   (división horizontal)", "v")):
+            item = Gtk.MenuItem(label=etiqueta)
+            item.connect("activate", lambda _i, o=o: self.agregar_panel(self.cmd_agente(), o))
+            menu.append(item)
+        menu.append(Gtk.SeparatorMenuItem())
+        titulo = Gtk.MenuItem(label="Agente de " + ("esta tarea" if self.padre else "este proyecto"))
+        titulo.set_sensitive(False)
+        menu.append(titulo)
+        grupo = None
+        for clave, a in AGENTES.items():
+            texto = a["largo"] + ("" if ruta_agente(clave, refrescar=True) else "   (no instalado)")
+            item = Gtk.RadioMenuItem.new_with_label_from_widget(grupo, texto)
+            grupo = grupo or item
+            item.set_active(clave == self.agente)
+            item.connect("toggled", lambda i, c=clave: i.get_active() and self.elegir_agente(c))
+            menu.append(item)
+        menu.append(Gtk.SeparatorMenuItem())
+        for clave, a in AGENTES.items():
+            if clave != self.agente:
+                item = Gtk.MenuItem(label=f"Abrir {a['nombre']} al lado, solo esta vez")
+                item.connect("activate", lambda _i, c=clave: self.agregar_panel(AGENTES[c]["bin"], "h"))
+                menu.append(item)
+        menu.show_all()
+        menu.attach_to_widget(boton, None)
+        menu.popup_at_widget(boton, Gdk.Gravity.SOUTH_WEST, Gdk.Gravity.NORTH_WEST, None)
+        self.menu_agente = menu
 
     def _crear_widgets(self):
         # Fila de la barra lateral
@@ -2024,7 +2314,7 @@ class Proyecto:
         self.pagina = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         barra = self.barra = Gtk.Box(spacing=6)
         barra.get_style_context().add_class("barra-proyecto")
-        barra.pack_start(self._boton_dividible("Claude", "list-add-symbolic", "Nuevo panel con Claude Code", "claude"), False, False, 0)
+        barra.pack_start(self._boton_agente(), False, False, 0)
         barra.pack_start(self._boton_dividible("Terminal", "utilities-terminal-symbolic", "Nueva terminal (Ctrl+Shift+T)", ""),
                          False, False, 0)
         barra.pack_start(self._boton_comando(), False, False, 0)
@@ -2048,7 +2338,7 @@ class Proyecto:
         else:
             if self.git_top:
                 tarea = self._boton("Nueva tarea", "list-add-symbolic",
-                                    "Crea un git worktree con su propia rama, su Claude y su terminal",
+                                    "Crea un git worktree con su propia rama, su agente y su terminal",
                                     lambda *_: self.app.dialogo_nueva_tarea(self))
                 tarea.get_style_context().add_class("suggested-action")
                 tematizar(tarea, "list-add-symbolic", solo_compacto=True)
@@ -2162,7 +2452,7 @@ class Proyecto:
         caja = Gtk.Box()
         caja.get_style_context().add_class("linked")
         principal = self._boton(texto, icono, tip + " — sale al lado", lambda *_: self.agregar_panel(cmd, "h"))
-        tematizar(principal, "utilities-terminal-symbolic", "✳" if cmd == "claude" else None)
+        tematizar(principal, "utilities-terminal-symbolic")
         self.botones_barra.append(principal)
         menu = Gtk.Menu()
         for etiqueta, orientacion in ((f"{texto} al lado   →   (división vertical)", "h"),
@@ -2397,9 +2687,12 @@ class Proyecto:
 
     def _desde_plantilla(self):
         datos, primero = [], not self.padre
+        comandos = {a["bin"] for a in AGENTES.values()}
         for cmd in self.plantilla:
+            if cmd.strip() in comandos:
+                cmd = self.cmd_agente()   # la plantilla dice "su agente", aunque lo hayas cambiado después
             d = {"cmd": cmd}
-            if tipo_de(cmd) == "claude" and primero:
+            if tipo_de(cmd) == "agente" and primero:
                 d["continuar"] = True
                 primero = False
             datos.append(d)
@@ -2409,7 +2702,7 @@ class Proyecto:
         if not self.abierto:
             return True
         if confirmar and any(p.estado == "trabajando" for p in self.paneles):
-            if not self.app.confirmar(f"Claude está trabajando en «{self.clave}».",
+            if not self.app.confirmar(f"{self.quien_trabaja()} está trabajando en «{self.clave}».",
                                       "Si lo cierras se corta lo que está haciendo.", "Cerrar igual"):
                 return False
         for p in self.paneles:
@@ -2435,14 +2728,20 @@ class Proyecto:
 
     def agregar_panel(self, cmd, orientacion="h", junto_a=None, **extra):
         """Agrega un panel dividiendo el que tienes activo: "h" = al lado, "v" = abajo."""
+        agente = agente_de(cmd)
+        if agente:
+            exe = cmd.split()[0]
+            instalado = os.access(exe, os.X_OK) if "/" in exe else (ruta_agente(agente) or ruta_agente(agente, refrescar=True))
+            if not instalado:
+                return self.app.ofrecer_instalar(agente, self)
         if not self.abierto:
             self.abrir()
-            if cmd == "claude" and not extra and any(p.tipo == "claude" for p in self.paneles):
+            if agente and not extra and any(p.agente == agente for p in self.paneles):
                 return
         self.mostrar_vista("terminales")
         if junto_a not in self.paneles:
             junto_a = self.ultimo_foco if self.ultimo_foco in self.paneles else (self.paneles[-1] if self.paneles else None)
-        # Una terminal nueva arranca en la carpeta donde estabas; Claude y los comandos, en la del proyecto.
+        # Una terminal nueva arranca en la carpeta donde estabas; los agentes y los comandos, en la del proyecto.
         cwd = junto_a.cwd_actual() if junto_a and tipo_de(cmd) == "terminal" else self.ruta
         p = Panel(self, {"cmd": cmd, "cwd": cwd, **extra})
         if junto_a is None or self.raiz is None:
@@ -2464,7 +2763,8 @@ class Proyecto:
         if panel not in self.paneles:
             return
         if panel.estado == "trabajando" and not self.app.confirmar(
-                "Claude está trabajando en este panel.", "Si lo cierras se corta lo que está haciendo.", "Cerrar igual"):
+                f"{nombre_agente(panel.agente)} está trabajando en este panel.", "Si lo cierras se corta lo que está haciendo.",
+                "Cerrar igual"):
             return
         self.raiz = quitar_hoja(self.raiz, panel)
         self.paneles = hojas(self.raiz)
@@ -2641,7 +2941,7 @@ class Proyecto:
         try:
             if os.path.isdir(self.worktree) and git(self.worktree, "status", "--porcelain"):
                 return app.aviso("La tarea tiene cambios sin commitear",
-                                 "Commitéalos primero (o pídeselo a Claude) y vuelve a intentar.")
+                                 "Commitéalos primero (o pídeselo a tu agente) y vuelve a intentar.")
             n = int(git(top, "rev-list", "--count", f"{self.base}..{self.rama}") or 0)
             if not n:
                 return app.aviso("No hay nada para fusionar", f"La rama {self.rama} no tiene commits que no estén en {self.base}.")
@@ -2664,7 +2964,7 @@ class Proyecto:
             git_ok(top, "merge", "--abort")
             if conflictos:
                 return app.aviso("Hay conflictos: no se fusionó nada",
-                                 f"Archivos en conflicto:\n{conflictos}\n\nPídele a Claude en la tarea que traiga "
+                                 f"Archivos en conflicto:\n{conflictos}\n\nPídele a tu agente en la tarea que traiga "
                                  f"«{self.base}» (git merge {self.base}) y resuelva los conflictos. Después vuelve a fusionar.")
             return app.aviso("No se pudo fusionar", str(e))
         self.actualizar_git()
@@ -2688,7 +2988,7 @@ class Proyecto:
             destino, argv = rama, ["git", "switch", rama]
         cambios = (git_ok(raiz, "status", "--porcelain") or "").splitlines()
         trabajando = any(x.estado == "trabajando" for x in self.paneles)
-        ojo = "\n\n⚠ Claude está trabajando en este proyecto: va a ver los archivos de la otra rama." if trabajando else ""
+        ojo = "\n\n⚠ Hay un agente trabajando en este proyecto: va a ver los archivos de la otra rama." if trabajando else ""
         guardar_aparte = False
         if cambios and not nueva:
             d = Gtk.MessageDialog(transient_for=self.app.win, modal=True, message_type=Gtk.MessageType.QUESTION,
@@ -2774,7 +3074,7 @@ class Proyecto:
                     git_ok(raiz, "merge", "--abort")
                     self.app.aviso("Hay conflictos: no se trajo nada",
                                    f"Archivos en conflicto:\n{conflictos}\n\nTu carpeta quedó como estaba. "
-                                   "Pídele a Claude que haga el pull y resuelva los conflictos.")
+                                   "Pídele a tu agente que haga el pull y resuelva los conflictos.")
                 else:
                     self.app.aviso_salida("No se pudieron traer los cambios", salida, self, "git pull")
             terminar(ok)
@@ -2836,14 +3136,15 @@ class Proyecto:
         self.actividad = True
         self.refrescar_fila()
 
-    def cambio_estado_claude(self, panel, anterior, mensaje):
+    def cambio_estado_agente(self, panel, anterior, mensaje):
         if self.visible():
             return self.refrescar_fila()
+        nombre = nombre_agente(panel.agente)
         if panel.estado == "listo" and anterior == "trabajando":
             self.no_visto = True
-            avisar(self.clave, "Claude terminó y te espera")
+            avisar(self.clave, f"{nombre} terminó y te espera")
         elif panel.estado == "atencion":
-            avisar(self.clave, mensaje or "Claude necesita tu permiso")
+            avisar(self.clave, mensaje or f"{nombre} necesita tu permiso")
         self.refrescar_fila()
 
     def visto(self):
@@ -2852,13 +3153,15 @@ class Proyecto:
             self.refrescar_fila()
 
     def estado(self):
-        estados = [p.estado for p in self.paneles if p.tipo == "claude"]
+        agentes = [p for p in self.paneles if p.tipo == "agente"]
+        estados = [p.estado for p in agentes]
         if "atencion" in estados:
             return "atencion", "● necesita tu permiso"
         if "trabajando" in estados:
-            return "trabajando", "Claude trabajando…"
+            return "trabajando", f"{self.quien_trabaja()} trabajando…"
         if self.no_visto:
-            return "listo", "● Claude te espera"
+            nombre = nombre_agente(next((p.agente for p in agentes if p.estado == "listo"), self.agente))
+            return "listo", f"● {nombre} te espera"
         if self.actividad:
             return "actividad", "● hay salida nueva"
         return "", ""
@@ -3194,7 +3497,8 @@ class Explorador:
         if not ruta:
             return True
         rel = os.path.relpath(ruta, self.p.ruta)
-        opciones = [("Mencionar a Claude   (@" + rel + ")", lambda *_: self.mencionar(rel)),
+        quien = nombre_agente((self.p.panel_agente() or self.p).agente)
+        opciones = [(f"Mencionar a {quien}   (@{rel})", lambda *_: self.mencionar(rel)),
                     ("Pegar la ruta en la terminal", lambda *_: self.pegar_ruta(ruta)),
                     ("Copiar la ruta", lambda *_: Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).set_text(ruta, -1))]
         if es_dir:
@@ -3215,13 +3519,12 @@ class Explorador:
         return True
 
     def mencionar(self, rel):
-        """Escribe @ruta en el Claude del proyecto (sin enviar), para que lo tenga en cuenta."""
+        """Escribe @ruta en el agente del proyecto (sin enviar), para que lo tenga en cuenta."""
         p = self.p
-        claudes = [x for x in p.paneles if x.tipo == "claude"]
-        orden = ([p.ultimo_foco] if p.ultimo_foco in claudes else []) + claudes
-        panel = next((x for x in orden if x.claude_vivo()), None)
+        panel = p.panel_agente()
         if not panel:
-            return self.app.aviso("No hay ningún Claude corriendo en este proyecto", "Abre uno con el botón Claude y vuelve a intentar.")
+            return self.app.aviso("No hay ningún agente corriendo en este proyecto",
+                                  f"Abre uno con el botón {nombre_agente(p.agente)} y vuelve a intentar.")
         p.mostrar_vista("terminales")
         panel.term.paste_text(f"@{rel} ")
         GLib.idle_add(panel.enfocar)
@@ -5364,8 +5667,9 @@ class Notas:
         self.btn_editar.connect("toggled", lambda b: self.sincronizando or self.poner_edicion(b.get_active()))
         tematizar(self.btn_leer, "view-reveal-symbolic")
         tematizar(self.btn_editar, "document-edit-symbolic")
-        self.btn_claude = Gtk.Button(label="✨ A Claude", tooltip_text="Pasarle esta nota (o lo que marcaste) a un Claude abierto")
-        self.btn_claude.connect("clicked", self._menu_claude)
+        self.btn_claude = Gtk.Button(label="✨ Al agente",
+                                     tooltip_text="Pasarle esta nota (o lo que marcaste) a un agente abierto (Claude, Codex o Gemini)")
+        self.btn_claude.connect("clicked", self._menu_agente)
         self.btn_nueva = Gtk.Button(label="+ Nota", tooltip_text="Nueva nota (Ctrl+N)")
         self.btn_nueva.connect("clicked", lambda *_: self.dialogo_nueva())
         tematizar(self.btn_claude, glifo="✨")
@@ -5484,7 +5788,7 @@ class Notas:
         self.lbl_estado.set_visible(not compacta)
         if TEMA["actual"] == "brisa":
             return False     # en Brisa ya son íconos
-        self.btn_claude.set_label("✨" if compacta else "✨ A Claude")
+        self.btn_claude.set_label("✨" if compacta else "✨ Al agente")
         self.btn_nueva.set_label("+" if compacta else "+ Nota")
         self.lbl_estado.set_visible(not compacta)
         return False
@@ -5844,12 +6148,12 @@ class Notas:
             item("Abrir", lambda: self.abrir(rel))
             if es_md:
                 sub = Gtk.Menu()
-                destinos = self._destinos_claude()
+                destinos = self._destinos_agente()
                 for p, panel in destinos:
-                    i = Gtk.MenuItem(label=self._nombre_proyecto(p))
-                    i.connect("activate", lambda _i, p=p, panel=panel: self.pasar_a_claude(p, panel, None, rel))
+                    i = Gtk.MenuItem(label=f"{nombre_agente(panel.agente)} de {self._nombre_proyecto(p)}")
+                    i.connect("activate", lambda _i, p=p, panel=panel: self.pasar_al_agente(p, panel, None, rel))
                     sub.append(i)
-                mencionar = item("Mencionar en Claude", lambda: None, bool(destinos))
+                mencionar = item("Mencionar a un agente", lambda: None, bool(destinos))
                 if destinos:
                     mencionar.set_submenu(sub)
                 item("Abrir en Obsidian", lambda: self.abrir_en_obsidian(rel))
@@ -6379,7 +6683,7 @@ class Notas:
             d = Gtk.MessageDialog(transient_for=self.app.win, modal=True, message_type=Gtk.MessageType.WARNING,
                                   buttons=Gtk.ButtonsType.NONE,
                                   text=f"«{os.path.basename(self.rel)[:-3]}» cambió afuera mientras la editabas")
-            d.format_secondary_text("Puede haber sido Obsidian, git o Claude. ¿Con qué versión te quedas?")
+            d.format_secondary_text("Puede haber sido Obsidian, git o un agente. ¿Con qué versión te quedas?")
             d.add_button("Cancelar", Gtk.ResponseType.CANCEL)
             d.add_button("Usar la de afuera", 1)
             d.add_button("Guardar la mía", 2).get_style_context().add_class("suggested-action")
@@ -7179,52 +7483,50 @@ class Notas:
             self.render(frac=self.frac) if not self.editando else self._cargar_editor()
         return len(por_nota), total
 
-    # --- pasarle notas a Claude ---
+    # --- pasarle notas a un agente ---
     @staticmethod
     def _nombre_proyecto(p):
         return f"{p.padre.nombre} › {p.nombre}" if p.padre else p.nombre
 
-    def _destinos_claude(self):
-        """Los proyectos (y tareas) que tienen un Claude corriendo: el que tienes elegido primero."""
+    def _destinos_agente(self):
+        """Los proyectos (y tareas) que tienen un agente corriendo: el que tienes elegido primero."""
         elegido = self.app.seleccionado()
         destinos = []
         for p in sorted(self.app.todos(), key=lambda p: p is not elegido):
             if not p.abierto:
                 continue
-            claudes = [x for x in p.paneles if x.tipo == "claude"]
-            orden = ([p.ultimo_foco] if p.ultimo_foco in claudes else []) + claudes
-            panel = next((x for x in orden if x.claude_vivo()), None)
+            panel = p.panel_agente()
             if panel:
                 destinos.append((p, panel))
         return destinos
 
-    def _menu_claude(self, boton):
+    def _menu_agente(self, boton):
         menu = Gtk.Menu()
-        destinos = self._destinos_claude()
+        destinos = self._destinos_agente()
         seleccion = (self._seleccion_editor() if self.editando else self.seleccion).strip()
         if not destinos:
-            item = Gtk.MenuItem(label="No hay ningún Claude abierto en tus proyectos")
+            item = Gtk.MenuItem(label="No hay ningún agente abierto en tus proyectos")
             item.set_sensitive(False)
             menu.append(item)
         for p, panel in destinos:
-            item = Gtk.MenuItem(label=f"Mencionar esta nota en el Claude de {self._nombre_proyecto(p)}")
-            item.connect("activate", lambda _i, p=p, panel=panel: self.pasar_a_claude(p, panel, None))
+            item = Gtk.MenuItem(label=f"Mencionar esta nota a {nombre_agente(panel.agente)} en {self._nombre_proyecto(p)}")
+            item.connect("activate", lambda _i, p=p, panel=panel: self.pasar_al_agente(p, panel, None))
             menu.append(item)
         if destinos and seleccion:
             menu.append(Gtk.SeparatorMenuItem())
             for p, panel in destinos:
-                item = Gtk.MenuItem(label=f"Pasar lo que marcaste al Claude de {self._nombre_proyecto(p)}")
-                item.connect("activate", lambda _i, p=p, panel=panel: self.pasar_a_claude(p, panel, seleccion))
+                item = Gtk.MenuItem(label=f"Pasar lo que marcaste a {nombre_agente(panel.agente)} en {self._nombre_proyecto(p)}")
+                item.connect("activate", lambda _i, p=p, panel=panel: self.pasar_al_agente(p, panel, seleccion))
                 menu.append(item)
         menu.show_all()
         menu.attach_to_widget(boton, None)
         menu.popup_at_widget(boton, Gdk.Gravity.SOUTH_WEST, Gdk.Gravity.NORTH_WEST, None)
         self.menu = menu
 
-    def pasar_a_claude(self, p, panel, seleccion, rel=None):
-        """Escribe @nota (o lo que marcaste, citado) en ese Claude, sin enviarlo: tú agregas qué quieres que haga."""
+    def pasar_al_agente(self, p, panel, seleccion, rel=None):
+        """Escribe @nota (o lo que marcaste, citado) en ese agente, sin enviarlo: tú agregas qué quieres que haga."""
         if panel.estado == "atencion":
-            return self.app.aviso("Ese Claude está esperando que le des un permiso",
+            return self.app.aviso(f"{nombre_agente(panel.agente)} está esperando que le des un permiso",
                                   "Respóndele primero en su terminal y vuelve a intentar.")
         ruta = self.boveda.ruta(rel or self.rel)
         referencia = f'@"{ruta}"' if " " in ruta else f"@{ruta}"
@@ -7595,7 +7897,7 @@ class AccionesGit:
                 if conflictos:
                     self.app.aviso("Hay conflictos: no se cambió nada",
                                    f"Estos archivos chocan:\n{conflictos}\n\nLa carpeta quedó como estaba. Para resolverlos a "
-                                   f"mano, hazlo en una terminal ({' '.join(argv)}) o pídeselo a Claude.")
+                                   f"mano, hazlo en una terminal ({' '.join(argv)}) o pídeselo a tu agente.")
                 else:
                     self.app.aviso_salida(titulo_error, salida, self.p, " ".join(shlex.quote(a) for a in argv))
             self._despues()
@@ -7957,6 +8259,7 @@ class Orquesta(Gtk.Application):
             return
         DIR.mkdir(parents=True, exist_ok=True)
         escribir_hooks()
+        escribir_hooks_gemini()
         threading.Thread(target=entorno_interactivo, daemon=True).start()
         Gtk.Settings.get_default().set_property("gtk-application-prefer-dark-theme", True)
         estilo = Gtk.CssProvider()
@@ -7967,6 +8270,7 @@ class Orquesta(Gtk.Application):
         ventana = sesion.get("ventana", {})
         self.escala = float(ventana.get("escala", 1.0))
         TEMA["actual"] = ventana.get("tema") if ventana.get("tema") in TEMAS else "rustico"
+        AGENTE["defecto"] = ventana.get("agente") if ventana.get("agente") in AGENTES else "claude"
         self._crear_ventana(ventana)
         self.aplicar_tema(TEMA["actual"])
 
@@ -8064,7 +8368,7 @@ class Orquesta(Gtk.Application):
         bienvenida = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, valign=Gtk.Align.CENTER, halign=Gtk.Align.CENTER)
         texto = Gtk.Label(justify=Gtk.Justification.CENTER)
         texto.set_markup("<big><b>Orquesta</b></big>\n\nAgrega tu primer proyecto con el botón <b>+</b>.\n"
-                         "Cada proyecto tiene sus terminales y su Claude,\ny al volver a abrir todo sigue donde lo dejaste.")
+                         "Cada proyecto tiene sus terminales y su agente (Claude, Codex o Gemini),\ny al volver a abrir todo sigue donde lo dejaste.")
         texto.get_style_context().add_class("vacio")
         boton = Gtk.Button(label="Agregar proyecto")
         boton.get_style_context().add_class("suggested-action")
@@ -8115,10 +8419,61 @@ class Orquesta(Gtk.Application):
             temas.append(item)
             self.items_tema[clave] = item
         tema.set_submenu(temas)
-        for item in (tema, Gtk.SeparatorMenuItem(), alfabetico, Gtk.SeparatorMenuItem(), auto, atajos, carpeta):
+        agente = Gtk.MenuItem(label="Agente por defecto")
+        agentes = Gtk.Menu()
+        grupo = None
+        self.items_agente = {}
+        for clave, datos in AGENTES.items():
+            item = Gtk.RadioMenuItem.new_with_label_from_widget(grupo, datos["largo"])
+            grupo = grupo or item
+            item.set_active(clave == AGENTE["defecto"])
+            item.connect("toggled", lambda i, c=clave: i.get_active() and self.poner_agente_defecto(c))
+            agentes.append(item)
+            self.items_agente[clave] = item
+        agente.set_submenu(agentes)
+        agente.connect("activate", lambda *_: [i.set_label(AGENTES[c]["largo"] + ("" if ruta_agente(c, refrescar=True)
+                                                                                  else "   (no instalado)"))
+                                               for c, i in self.items_agente.items()])
+        for item in (tema, agente, Gtk.SeparatorMenuItem(), alfabetico, Gtk.SeparatorMenuItem(), auto, atajos, carpeta):
             menu.append(item)
         menu.show_all()
         return Gtk.MenuButton(popup=menu, image=Gtk.Image.new_from_icon_name("open-menu-symbolic", Gtk.IconSize.BUTTON))
+
+    # --- agentes ---
+    def poner_agente_defecto(self, clave):
+        """El agente de los proyectos que no eligieron uno (cada proyecto puede tener el suyo en su botón ▾)."""
+        if clave == AGENTE["defecto"]:
+            return
+        if not ruta_agente(clave, refrescar=True):
+            GLib.idle_add(lambda: self.items_agente[AGENTE["defecto"]].set_active(True) and False)
+            return self.ofrecer_instalar(clave)
+        AGENTE["defecto"] = clave
+        for p in self.proyectos:
+            if not p.agente_propio:
+                p.nombrar_agente()
+        self.sesion_cambiada()
+
+    def ofrecer_instalar(self, agente, proyecto=None):
+        """El agente no está instalado: cómo se instala, con la opción de dejar el comando escrito en una terminal."""
+        a = AGENTES[agente]
+        d = Gtk.MessageDialog(transient_for=self.win, modal=True, message_type=Gtk.MessageType.INFO,
+                              buttons=Gtk.ButtonsType.NONE, text=f"{a['largo']} no está instalado")
+        d.format_secondary_text(f"Se instala con:\n\n    {a['instalar']}\n\nLa primera vez que lo abras te pide "
+                                "iniciar sesión con tu cuenta. Después elígelo de nuevo.")
+        destino = proyecto or self.seleccionado()
+        if destino:
+            d.add_button("Escribirlo en una terminal", 1)
+        d.add_button("Ver su página", 2)
+        d.add_button("Cerrar", Gtk.ResponseType.CLOSE)
+        respuesta = d.run()
+        d.destroy()
+        if respuesta == 1:
+            panel = destino.agregar_panel("", "v")
+            if panel:   # queda escrito, sin ejecutar: lo lanzas tú con Enter
+                GLib.timeout_add(900, lambda: panel.term.feed_child(a["instalar"].encode()) and False)
+        elif respuesta == 2:
+            Gtk.show_uri_on_window(self.win, a["web"], Gtk.get_current_event_time())
+        return None
 
     # --- temas ---
     def aplicar_tema(self, nombre):
@@ -8317,7 +8672,15 @@ class Orquesta(Gtk.Application):
         carpeta = Gtk.FileChooserButton(title="Elige la carpeta del proyecto", action=Gtk.FileChooserAction.SELECT_FOLDER)
         carpeta.set_current_folder(str(HOME))
         nombre = Gtk.Entry(activates_default=True, placeholder_text="mi-proyecto")
-        claude = Gtk.CheckButton(label="Claude Code", active=True)
+        claude = Gtk.CheckButton(label="Un agente:", active=True)
+        cual = Gtk.ComboBoxText()
+        for clave, a in AGENTES.items():
+            cual.append(clave, a["largo"] + ("" if ruta_agente(clave) else "  (no instalado)"))
+        cual.set_active_id(AGENTE["defecto"])
+        claude.connect("toggled", lambda b: cual.set_sensitive(b.get_active()))
+        fila_agente = Gtk.Box(spacing=6)
+        fila_agente.pack_start(claude, False, False, 0)
+        fila_agente.pack_start(cual, False, False, 0)
         terminal = Gtk.CheckButton(label="Una terminal al lado")
         extra = Gtk.Entry(activates_default=True, placeholder_text="opcional, ej: npm run dev")
         editado = [False]
@@ -8329,7 +8692,7 @@ class Orquesta(Gtk.Application):
                 nombre.set_text(re.sub(r"[^\w.-]+", "-", Path(ruta).name).strip("-"))
 
         carpeta.connect("file-set", al_elegir)
-        self._filas(grid, [("Carpeta", carpeta), ("Nombre", nombre), ("Paneles", claude), ("", terminal),
+        self._filas(grid, [("Carpeta", carpeta), ("Nombre", nombre), ("Paneles", fila_agente), ("", terminal),
                            ("Comando extra", extra)], error)
         d.show_all()
         while d.run() == Gtk.ResponseType.OK:
@@ -8340,11 +8703,18 @@ class Orquesta(Gtk.Application):
                 error.set_text("El nombre solo puede tener letras, números, '.', '-' y '_'.")
             elif any(p.nombre == n for p in self.proyectos):
                 error.set_text(f"Ya hay un proyecto llamado «{n}».")
+            elif claude.get_active() and not ruta_agente(cual.get_active_id(), refrescar=True):
+                a = AGENTES[cual.get_active_id()]
+                error.set_text(f"{a['largo']} no está instalado. Se instala con: {a['instalar']}")
             else:
-                paneles = (["claude"] if claude.get_active() else []) + ([""] if terminal.get_active() else [])
+                agente = cual.get_active_id()
+                paneles = ([AGENTES[agente]["bin"]] if claude.get_active() else []) + ([""] if terminal.get_active() else [])
                 if extra.get_text().strip():
                     paneles.append(extra.get_text().strip())
-                p = self._cargar_proyecto({"nombre": n, "ruta": ruta, "paneles": paneles or [""]})
+                datos = {"nombre": n, "ruta": ruta, "paneles": paneles or [""]}
+                if agente != AGENTE["defecto"]:
+                    datos["agente"] = agente
+                p = self._cargar_proyecto(datos)
                 self._guardar_proyectos()
                 self._actualizar_vacio()
                 self.lista.select_row(p.fila)
@@ -8384,7 +8754,7 @@ class Orquesta(Gtk.Application):
 
         nombre.connect("changed", actualizar)
         actualizar()
-        self._filas(grid, [("Nombre", nombre), ("Desde la rama", base), ("Qué hará Claude", marco),
+        self._filas(grid, [("Nombre", nombre), ("Desde la rama", base), (f"Qué hará {nombre_agente(padre.agente)}", marco),
                            ("Preparar con", preparar), ("", copiar), ("", destino)], error)
         d.set_default_size(560, -1)
         d.show_all()
@@ -8429,12 +8799,12 @@ class Orquesta(Gtk.Application):
             for archivo in Path(padre.ruta).glob(".env*"):
                 if archivo.is_file() and not (ruta / archivo.name).exists():
                     shutil.copy2(archivo, ruta / archivo.name)
-        t = Proyecto(self, {"nombre": nombre, "ruta": str(ruta), "paneles": ["claude", ""],
+        t = Proyecto(self, {"nombre": nombre, "ruta": str(ruta), "paneles": [padre.cmd_agente(), ""],
                             "rama": nombre, "base": base, "worktree": str(worktree)}, padre=padre)
         padre.tareas.append(t)
         self._mostrar(t)
         self._guardar_proyectos()
-        t.abrir([{"cmd": "claude", "inicial": instruccion or None}, {"cmd": "", "inicial": preparar or None}])
+        t.abrir([{"cmd": t.cmd_agente(), "inicial": instruccion or None}, {"cmd": "", "inicial": preparar or None}])
         self.lista.select_row(t.fila)
         t.actualizar_git()
         return t
@@ -8663,12 +9033,14 @@ class Orquesta(Gtk.Application):
                  "Ctrl+clic   abrir un enlace")
         self.aviso("Atajos de teclado", texto, mono=True)
 
-    def correr(self, cwd, argv, al_terminar, entrada=None, extra_env=None):
-        """Ejecuta git o claude sin congelar la ventana. al_terminar(ok, salida) se llama al final."""
+    def correr(self, cwd, argv, al_terminar, entrada=None, extra_env=None, solo_stdout=False):
+        """Ejecuta git o un agente sin congelar la ventana. al_terminar(ok, salida) se llama al final.
+        solo_stdout: la salida es solo lo que imprime en stdout (lo de stderr se agrega solo si falla)."""
         entorno = dict(entorno_interactivo())
         entorno["GIT_TERMINAL_PROMPT"] = "0"   # que falle con un mensaje en vez de quedarse esperando una clave
         entorno.update(extra_env or {})
-        banderas = Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_MERGE
+        banderas = Gio.SubprocessFlags.STDOUT_PIPE | (Gio.SubprocessFlags.STDERR_PIPE if solo_stdout
+                                                      else Gio.SubprocessFlags.STDERR_MERGE)
         if entrada is not None:
             banderas |= Gio.SubprocessFlags.STDIN_PIPE
         try:
@@ -8682,11 +9054,15 @@ class Orquesta(Gtk.Application):
             return
 
         def fin(p, resultado, *_):
+            errores = ""
             try:
-                _, salida, _ = p.communicate_utf8_finish(resultado)
+                _, salida, errores = p.communicate_utf8_finish(resultado)
             except GLib.Error as e:
                 salida = e.message
-            al_terminar(p.get_successful(), salida or "")
+            ok = p.get_successful()
+            if solo_stdout and not ok and errores:
+                salida = f"{salida or ''}\n{errores}".strip()
+            al_terminar(ok, salida or "")
 
         proc.communicate_utf8_async(entrada, None, fin)
 
@@ -8783,6 +9159,7 @@ class Orquesta(Gtk.Application):
     # --- sesión ---
     def estado_sesion(self):
         ventana = {"escala": round(self.escala, 3), "barra": self.division.get_position(), "tema": TEMA["actual"],
+                   "agente": AGENTE["defecto"],
                    "maximizada": self.win.is_maximized(),
                    "explorador": {"visible": self.explorador.visible, "pagina": self.explorador.paginas.get_visible_child_name(),
                                   "ancho": self.explorador.ancho()},
@@ -8819,8 +9196,12 @@ class Orquesta(Gtk.Application):
         for p in self.todos():
             cambio = False
             for panel in p.paneles:
-                if panel.tipo == "claude":
+                if panel.tipo == "agente":
                     cambio |= panel.leer_evento()
+                    # Codex y Gemini no avisan al salir: si ya no corre, deja de figurar como trabajando o esperando
+                    if (self.segundos % 5 == 0 and panel.agente != "claude" and panel.estado != "inactivo"
+                            and not panel.agente_vivo()):
+                        cambio |= panel.poner_estado("inactivo")
                 elif panel.pid:
                     anterior = panel.cwd
                     if panel.cwd_actual() != anterior:
@@ -8833,7 +9214,7 @@ class Orquesta(Gtk.Application):
             self.explorador.refrescar_estados()
             sel = self.seleccionado()
             if sel and sel.selector_rama:
-                sel.selector_rama.actualizar()   # por si cambiaste de rama en una terminal o lo hizo Claude
+                sel.selector_rama.actualizar()   # por si cambiaste de rama en una terminal o lo hizo el agente
             if sel and sel.revisor and sel.abierto and sel.vistas.get_visible_child_name() == "cambios":
                 sel.revisor.refresco_suave()
         if self.segundos % 300 == 0:
@@ -8855,7 +9236,7 @@ class Orquesta(Gtk.Application):
 
     def _al_cerrar_ventana(self, *_):
         trabajando = [p.clave for p in self.todos() if any(x.estado == "trabajando" for x in p.paneles)]
-        if trabajando and not self.confirmar("Claude está trabajando en: " + ", ".join(trabajando),
+        if trabajando and not self.confirmar("Hay agentes trabajando en: " + ", ".join(trabajando),
                                              "Si cierras ahora se corta lo que está haciendo. Lo demás se guarda.",
                                              "Cerrar igual"):
             return True

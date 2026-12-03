@@ -13,7 +13,7 @@ cat > "$APPS/ar.orquesta.App.desktop" <<EOF
 [Desktop Entry]
 Type=Application
 Name=Orquesta
-Comment=Tus proyectos con sus terminales y Claude Code, siempre como los dejaste
+Comment=Tus proyectos con sus terminales y su agente (Claude Code, Codex o Gemini), siempre como los dejaste
 Exec=$HOME/.local/bin/orquesta
 Icon=utilities-terminal
 Terminal=false
