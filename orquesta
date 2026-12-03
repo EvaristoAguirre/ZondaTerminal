@@ -1,0 +1,4044 @@
+#!/usr/bin/python3
+"""Orquesta: tus proyectos, cada uno con sus terminales y Claude Code, en una sola ventana.
+
+La sesión se guarda sola. Al volver a abrir (aunque hayas apagado la PC), cada proyecto
+vuelve con sus paneles, cada Claude retoma su conversación y cada terminal vuelve a su
+carpeta con lo que tenía en pantalla.
+
+Tareas: en un proyecto git, cada tarea es un `git worktree` con su propia rama, su Claude
+y su terminal. Así varios Claude trabajan a la vez sin pisarse. Cuando una tarea está
+lista, se fusiona en la rama base y se borra.
+
+Datos en ~/.config/orquesta/ (o $ORQUESTA_DIR):
+  proyectos.json   proyectos y sus tareas (compartido con el comando `orq`)
+  sesion.json      lo que tenías abierto: paneles, carpetas, conversaciones de Claude
+  scroll/          lo que había en pantalla en cada terminal
+  eventos/         lo que reporta cada Claude (trabajando, te espera, pide permiso)
+Las carpetas de las tareas van en ~/orquesta-tareas/<proyecto>/<tarea> (o $ORQUESTA_TAREAS).
+"""
+import json
+import os
+import re
+import shlex
+import shutil
+import signal
+import subprocess
+import sys
+import threading
+import time
+import uuid
+from pathlib import Path
+
+HOME = Path.home()
+DIR = Path(os.environ.get("ORQUESTA_DIR") or HOME / ".config" / "orquesta")
+PROYECTOS = DIR / "proyectos.json"
+SESION = DIR / "sesion.json"
+EVENTOS = DIR / "eventos"
+SCROLL = DIR / "scroll"
+HOOKS = DIR / "claude-hooks.json"
+TAREAS = Path(os.environ.get("ORQUESTA_TAREAS") or HOME / "orquesta-tareas")
+SCRIPT = Path(__file__).resolve()
+AUTOSTART = Path(os.environ.get("XDG_CONFIG_HOME") or HOME / ".config") / "autostart" / "orquesta.desktop"
+
+
+# ---------------------------------------------------------------------------
+# Modo hook: lo ejecuta Claude Code en cada evento. Rápido y sin imprimir nada
+# (lo que imprime un hook de SessionStart/UserPromptSubmit le llega a Claude).
+# ---------------------------------------------------------------------------
+
+def modo_hook():
+    try:
+        panel = os.environ.get("ORQUESTA_PANE", "")
+        if not re.fullmatch(r"[0-9a-f]{8,32}", panel):
+            return
+        datos = json.load(sys.stdin)
+        EVENTOS.mkdir(parents=True, exist_ok=True)
+        info = {
+            "evento": datos.get("hook_event_name"),
+            "session_id": datos.get("session_id"),
+            "transcript": datos.get("transcript_path"),
+            "mensaje": datos.get("message"),
+            "tipo": datos.get("notification_type"),
+            "t": time.time(),
+        }
+        tmp = EVENTOS / f".{panel}.tmp"
+        tmp.write_text(json.dumps(info))
+        tmp.replace(EVENTOS / f"{panel}.json")
+    except Exception:
+        pass
+
+
+if __name__ == "__main__" and sys.argv[1:2] == ["--hook"]:
+    modo_hook()
+    sys.exit(0)
+
+
+import gi  # noqa: E402
+
+gi.require_version("Gtk", "3.0")
+gi.require_version("Gdk", "3.0")
+gi.require_version("Pango", "1.0")
+gi.require_version("Vte", "2.91")
+from gi.repository import Gdk, Gio, GLib, Gtk, Pango, Vte  # noqa: E402
+import cairo  # noqa: E402
+
+# Lo que viaja al arrastrar una fila de la lista de proyectos (solo dentro de la app)
+OBJETIVO_ARRASTRE = Gtk.TargetEntry.new("ORQUESTA_FILA", Gtk.TargetFlags.SAME_APP, 0)
+
+NOMBRE_VALIDO = re.compile(r"^[\w.-]+$")
+SHELL = os.environ.get("SHELL") or "/bin/bash"
+LINEAS_GUARDADAS = 3000
+EVENTOS_CLAUDE = ["SessionStart", "UserPromptSubmit", "PostToolUse", "Notification", "Stop", "SessionEnd"]
+PREPARACION = [  # si el proyecto tiene este archivo, se sugiere este comando para preparar cada tarea
+    ("pnpm-lock.yaml", "pnpm install"), ("yarn.lock", "yarn install"), ("bun.lock", "bun install"),
+    ("bun.lockb", "bun install"), ("package-lock.json", "npm install"), ("uv.lock", "uv sync"),
+    ("poetry.lock", "poetry install"),
+    ("requirements.txt", "python3 -m venv .venv && .venv/bin/pip install -r requirements.txt"),
+]
+
+FONDO = "#16161c"
+TEXTO = "#f2f2f2"
+PALETA = ["#2e3436", "#cc0000", "#4e9a06", "#c4a000", "#3465a4", "#75507b", "#06989a", "#d3d7cf",
+          "#555753", "#ef2929", "#8ae234", "#fce94f", "#729fcf", "#ad7fa8", "#34e2e2", "#eeeeec"]
+URL = r"https?://[^\s<>\"'`]*[^\s<>\"'`.,;:)\]]"
+PCRE2_MULTILINE = 0x00000400
+PCRE2_CASELESS = 0x00000008
+
+CSS = b"""
+.barra-proyecto { padding: 4px 8px; border-bottom: 1px solid alpha(@theme_fg_color, 0.08); }
+.barra-proyecto button { padding: 2px 8px; }
+.panel { border: 1px solid alpha(@theme_fg_color, 0.06); }
+.panel.activo { border-color: alpha(@theme_selected_bg_color, 0.9); }
+.cabecera-panel { padding: 1px 4px 1px 8px; background: alpha(@theme_fg_color, 0.05); }
+.cabecera-panel label { font-size: smaller; }
+.panel.activo .cabecera-panel { background: alpha(@theme_selected_bg_color, 0.25); }
+.fila-proyecto { padding: 8px 10px; }
+.fila-tarea { padding: 5px 10px 5px 26px; }
+.fila-proyecto .ruta { font-size: smaller; opacity: 0.55; }
+.fila-proyecto.cerrado .nombre { opacity: 0.45; }
+.info-git { font-size: smaller; opacity: 0.75; }
+.estado { font-size: smaller; }
+.estado-atencion { color: #ffa348; }
+.estado-listo { color: #57e389; }
+.estado-trabajando { color: #62a0ea; }
+.estado-actividad { opacity: 0.6; }
+.vacio { opacity: 0.7; }
+.zona-comentarios { border-top: 1px solid alpha(@theme_fg_color, 0.12); background: alpha(#f9e2af, 0.06); }
+.archivo-diff { padding: 4px 8px; }
+.archivo-diff .dir { opacity: 0.5; font-size: smaller; }
+.diff textview text { background: #16161c; }
+.punto-color { padding: 0 3px; min-height: 0; min-width: 0; }
+.punto-color label { font-size: 1.15em; }
+.cabecera-panel button { padding: 0 2px; min-height: 0; min-width: 0; }
+.barra-busqueda { padding: 3px 6px; background: alpha(@theme_fg_color, 0.06); border-bottom: 1px solid alpha(@theme_fg_color, 0.1); }
+.barra-busqueda button { padding: 2px 6px; min-height: 0; }
+.zona-commit { border-top: 1px solid alpha(@theme_fg_color, 0.12); }
+.zona-commit button { padding: 2px 8px; }
+"""
+
+COLORES_PROYECTO = [("Rojo", "#e5534b"), ("Naranja", "#f0883e"), ("Amarillo", "#e3b341"), ("Verde", "#57ab5a"),
+                    ("Turquesa", "#39c5cf"), ("Azul", "#539bf5"), ("Violeta", "#986ee2"), ("Rosa", "#e275ad"),
+                    ("Marrón", "#a0785a"), ("Gris", "#8b949e")]
+
+COLORES_ESTADO = {"M": "#f9e2af", "A": "#a6e3a1", "?": "#a6e3a1", "D": "#f38ba8", "R": "#89b4fa"}
+NOMBRES_ESTADO = {"M": "modificado", "A": "nuevo", "?": "nuevo (sin agregar a git)", "D": "borrado", "R": "renombrado"}
+
+
+def leer_json(ruta, defecto):
+    try:
+        return json.loads(Path(ruta).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return defecto
+
+
+def escribir_json(ruta, datos):
+    ruta = Path(ruta)
+    ruta.parent.mkdir(parents=True, exist_ok=True)
+    tmp = ruta.with_name(f".{ruta.name}.tmp")
+    tmp.write_text(json.dumps(datos, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    tmp.replace(ruta)
+
+
+def bonita(ruta):
+    ruta, h = str(ruta), str(HOME)
+    return "~" + ruta[len(h):] if ruta == h or ruta.startswith(h + "/") else ruta
+
+
+def tipo_de(cmd):
+    if not cmd.strip():
+        return "terminal"
+    return "claude" if cmd.split()[0] == "claude" else "comando"
+
+
+def plural(n, palabra):
+    return f"{n} {palabra}" + ("" if n == 1 else "s")
+
+
+def avisar(titulo, texto):
+    try:
+        subprocess.Popen(["notify-send", "-a", "Orquesta", "-i", "utilities-terminal", titulo, texto],
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError:
+        pass
+
+
+def fuente_monoespaciada():
+    try:
+        if Gio.SettingsSchemaSource.get_default().lookup("org.gnome.desktop.interface", True):
+            return Gio.Settings.new("org.gnome.desktop.interface").get_string("monospace-font-name")
+    except Exception:
+        pass
+    return "Monospace 11"
+
+
+def limpiar_entorno():
+    """Si Orquesta se abrió desde dentro de otro Claude Code, no hay que pasarles sus variables a los paneles."""
+    if "CLAUDECODE" not in os.environ:
+        return
+    for clave in list(os.environ):
+        if clave == "CLAUDECODE" or clave.startswith(("CLAUDE_", "MCP_")) or clave == "ANTHROPIC_BASE_URL":
+            del os.environ[clave]
+
+
+def procesos_de_sesion(sid):
+    """Todos los procesos que arrancaron en la terminal de un panel (VTE le da su propia sesión)."""
+    pids = []
+    for entrada in os.listdir("/proc"):
+        if not entrada.isdigit():
+            continue
+        try:
+            with open(f"/proc/{entrada}/stat") as f:
+                stat = f.read()
+            if int(stat[stat.rfind(")") + 2:].split()[3]) == sid:
+                pids.append(int(entrada))
+        except (OSError, ValueError, IndexError):
+            pass
+    return pids
+
+
+def escribir_hooks():
+    """Settings que se le pasan a cada Claude con --settings: avisan a Orquesta de lo que pasa."""
+    comando = f"{shlex.quote(sys.executable)} {shlex.quote(str(SCRIPT))} --hook"
+    hooks = {}
+    for evento in EVENTOS_CLAUDE:
+        entrada = {"hooks": [{"type": "command", "command": comando, "timeout": 10}]}
+        if evento == "PostToolUse":
+            entrada["matcher"] = "*"
+        hooks[evento] = [entrada]
+    escribir_json(HOOKS, {"hooks": hooks})
+
+
+# --- git ---
+
+class ErrorGit(Exception):
+    pass
+
+
+def git(ruta, *args):
+    try:
+        r = subprocess.run(["git", "-C", str(ruta), *args], capture_output=True, text=True, timeout=300)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise ErrorGit(str(e))
+    if r.returncode:
+        raise ErrorGit((r.stderr or r.stdout).strip() or f"git {args[0]} falló")
+    return r.stdout.strip()
+
+
+def git_ok(ruta, *args):
+    try:
+        return git(ruta, *args)
+    except ErrorGit:
+        return None
+
+
+def sugerir_preparacion(ruta):
+    for archivo, cmd in PREPARACION:
+        if (Path(ruta) / archivo).exists():
+            return cmd
+    return ""
+
+
+def salida_de(cmd):
+    """Ejecuta y devuelve la salida aunque el código de salida no sea 0 (git diff --no-index da 1 si hay diferencias)."""
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, errors="replace", timeout=60).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+
+
+_ENTORNO = None
+
+
+def entorno_interactivo():
+    """El entorno de tus terminales (PATH con nvm, ~/.local/bin, etc.) para git y claude lanzados desde la app.
+    Así funcionan los hooks de git (husky, npx) igual que en una terminal."""
+    global _ENTORNO
+    if _ENTORNO is None:
+        entorno = dict(os.environ)
+        try:
+            r = subprocess.run([SHELL, "-ic", 'printf "\\n__ORQUESTA_PATH__%s\\n" "$PATH"'], capture_output=True,
+                               text=True, timeout=20, stdin=subprocess.DEVNULL)
+            for linea in r.stdout.splitlines():
+                if linea.startswith("__ORQUESTA_PATH__") and len(linea) > 17:
+                    entorno["PATH"] = linea[17:]
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+        _ENTORNO = entorno
+    return _ENTORNO
+
+
+def estado_index(raiz):
+    """Lo que dice `git status` de cada archivo: "XY" (X = en el índice / staged, Y = en la carpeta)."""
+    t = salida_de(["git", "-C", raiz, "status", "--porcelain=v1", "-z", "--untracked-files=all"]).split("\0")
+    estados, i = {}, 0
+    while i < len(t):
+        entrada = t[i]
+        i += 1
+        if len(entrada) < 4:
+            continue
+        if entrada[0] in "RC":
+            i += 1   # después viene la ruta vieja
+        estados[entrada[3:]] = entrada[:2]
+    return estados
+
+
+def contar_lineas(ruta):
+    try:
+        with open(ruta, "rb") as f:
+            datos = f.read(2_000_000)
+    except OSError:
+        return "-"
+    return "-" if b"\0" in datos else str(datos.count(b"\n") + (0 if datos.endswith(b"\n") or not datos else 1))
+
+
+def parsear_cambios(numstat, estados, nuevos, raiz):
+    """Junta git diff --numstat/--name-status (-z) y los archivos sin agregar en una lista de archivos."""
+    por_ruta = {}
+    t, i = estados.split("\0"), 0
+    while i < len(t) and t[i]:
+        if t[i][0] in "RC" and i + 2 < len(t):
+            por_ruta[t[i + 2]] = ("R", t[i + 1])
+            i += 3
+        elif i + 1 < len(t):
+            por_ruta[t[i + 1]] = (t[i][0], None)
+            i += 2
+        else:
+            break
+    archivos = {}
+    t, i = numstat.split("\0"), 0
+    while i < len(t) and t[i]:
+        partes = t[i].split("\t")
+        if len(partes) < 3:
+            break
+        mas, menos, ruta = partes[0], partes[1], partes[2]
+        if ruta == "" and i + 2 < len(t):     # renombrado: la ruta vieja y la nueva vienen aparte
+            ruta = t[i + 2]
+            i += 3
+        else:
+            i += 1
+        estado, viejo = por_ruta.get(ruta, ("M", None))
+        archivos[ruta] = {"ruta": ruta, "estado": estado, "viejo": viejo, "mas": mas, "menos": menos}
+    for ruta in filter(None, nuevos.split("\0")):
+        archivos[ruta] = {"ruta": ruta, "estado": "?", "viejo": None,
+                          "mas": contar_lineas(os.path.join(raiz, ruta)), "menos": "0"}
+    return sorted(archivos.values(), key=lambda a: a["ruta"])
+
+
+def referencia(c):
+    if c.get("nuevos"):
+        a, b = min(c["nuevos"]), max(c["nuevos"])
+        return f"{c['archivo']}:{a}" if a == b else f"{c['archivo']}:{a}-{b}"
+    a, b = min(c["viejos"]), max(c["viejos"])
+    return f"{c['archivo']} (líneas borradas; antes eran la {a}" + ("" if a == b else f" a la {b}") + ")"
+
+
+def mensaje_revision(comentarios):
+    partes = ["Revisé los cambios y te dejo estos comentarios. Atiéndelos uno por uno:", ""]
+    for i, c in enumerate(comentarios, 1):
+        partes.append(f"{i}. {referencia(c)}")
+        if c.get("codigo"):
+            partes += ["   ```"] + [f"   {l}" for l in c["codigo"]] + ["   ```"]
+        for j, l in enumerate(c["texto"].splitlines()):
+            partes.append(f"   → {l}" if j == 0 else f"     {l}")
+        partes.append("")
+    return "\n".join(partes).rstrip()
+
+
+def pintar(widget, css):
+    """Le da a un widget su propio estilo (por ejemplo, el color de su proyecto). css=None lo quita."""
+    ctx = widget.get_style_context()
+    anterior = getattr(widget, "_estilo_propio", None)
+    if anterior:
+        ctx.remove_provider(anterior)
+    widget._estilo_propio = None
+    if css:
+        estilo = Gtk.CssProvider()
+        estilo.load_from_data(css.encode())
+        ctx.add_provider(estilo, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 1)
+        widget._estilo_propio = estilo
+
+
+# --- disposición de los paneles: un árbol de divisiones, como en Terminator ---
+# Una hoja es un Panel; una Division parte el espacio en dos: "h" = lado a lado, "v" = uno arriba del otro.
+
+class Division:
+    def __init__(self, orientacion, a, b, ratio=0.5):
+        self.orientacion = orientacion
+        self.a, self.b = a, b
+        self.ratio = ratio
+        self.lista = False   # ya se aplicó la posición guardada al widget
+
+
+def hojas(nodo):
+    if nodo is None:
+        return []
+    if isinstance(nodo, Division):
+        return hojas(nodo.a) + hojas(nodo.b)
+    return [nodo]
+
+
+def reemplazar(nodo, viejo, nuevo):
+    if nodo is viejo:
+        return nuevo
+    if isinstance(nodo, Division):
+        nodo.a = reemplazar(nodo.a, viejo, nuevo)
+        nodo.b = reemplazar(nodo.b, viejo, nuevo)
+    return nodo
+
+
+def quitar_hoja(nodo, hoja):
+    """Saca un panel del árbol: su vecino ocupa el lugar de la división."""
+    if nodo is hoja:
+        return None
+    if isinstance(nodo, Division):
+        a, b = quitar_hoja(nodo.a, hoja), quitar_hoja(nodo.b, hoja)
+        if a is None:
+            return b
+        if b is None:
+            return a
+        nodo.a, nodo.b = a, b
+    return nodo
+
+
+def en_fila(paneles):
+    """Paneles lado a lado, todos del mismo ancho (la disposición de antes)."""
+    if not paneles:
+        return None
+    if len(paneles) == 1:
+        return paneles[0]
+    return Division("h", paneles[0], en_fila(paneles[1:]), 1 / len(paneles))
+
+
+def serializar(nodo):
+    if nodo is None:
+        return None
+    if isinstance(nodo, Division):
+        return {"division": nodo.orientacion, "ratio": round(nodo.ratio, 4), "a": serializar(nodo.a), "b": serializar(nodo.b)}
+    return {"panel": nodo.id}
+
+
+def deserializar(datos, por_id):
+    """Rearma el árbol guardado. Devuelve None si no coincide con los paneles (y se usa en_fila)."""
+    if not isinstance(datos, dict):
+        return None
+    if "panel" in datos:
+        return por_id.pop(datos["panel"], None)
+    if datos.get("division") in ("h", "v"):
+        a, b = deserializar(datos.get("a"), por_id), deserializar(datos.get("b"), por_id)
+        if a is None or b is None:
+            return None
+        ratio = datos.get("ratio", 0.5)
+        return Division(datos["division"], a, b, min(0.95, max(0.05, ratio if isinstance(ratio, (int, float)) else 0.5)))
+    return None
+
+
+# ---------------------------------------------------------------------------
+# Un panel = una terminal dentro de un proyecto o tarea
+# ---------------------------------------------------------------------------
+
+class Panel:
+    def __init__(self, proyecto, datos):
+        self.proyecto = proyecto
+        self.app = proyecto.app
+        self.id = datos.get("id") or uuid.uuid4().hex[:12]
+        self.cmd = datos.get("cmd", "")
+        self.tipo = tipo_de(self.cmd)
+        self.cwd = datos.get("cwd") or proyecto.ruta
+        self.sesion_claude = datos.get("claude_session")
+        self.transcript = datos.get("transcript")
+        self.continuar = bool(datos.get("continuar"))
+        self.inicial = datos.get("inicial")  # se usa solo la primera vez: instrucción para Claude o comando de preparación
+        self.estado = "inactivo"
+        self.pid = None
+        self.terminado = False
+        self.sucio = False
+        self.inicio = 0.0
+        archivo = EVENTOS / f"{self.id}.json"
+        self.mtime_evento = archivo.stat().st_mtime if archivo.exists() else 0
+        self._crear_widgets()
+
+    # --- widgets ---
+    def _crear_widgets(self):
+        self.caja = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        self.caja.get_style_context().add_class("panel")
+
+        cabecera = self.cabecera = Gtk.Box(spacing=6)
+        cabecera.get_style_context().add_class("cabecera-panel")
+        self.titulo = Gtk.Label(xalign=0)
+        self.titulo.set_ellipsize(Pango.EllipsizeMode.END)
+        zona_titulo = Gtk.EventBox(tooltip_text="Doble clic: maximizar / restaurar")
+        zona_titulo.add(self.titulo)
+        zona_titulo.connect("button-press-event", self._click_cabecera)
+        self.estado_lbl = Gtk.Label()
+        self.estado_lbl.get_style_context().add_class("estado")
+        cerrar = Gtk.Button.new_from_icon_name("window-close-symbolic", Gtk.IconSize.MENU)
+        cerrar.set_relief(Gtk.ReliefStyle.NONE)
+        cerrar.set_tooltip_text("Cerrar este panel (Ctrl+Shift+W)")
+        cerrar.connect("clicked", lambda *_: self.proyecto.cerrar_panel(self))
+        menu = Gtk.Menu()
+        for texto, fn in [
+            ("Buscar…   (Ctrl+Shift+F)", lambda *_: self.abrir_busqueda()),
+            (None, None),
+            ("Terminal al lado   (Ctrl+Shift+E)", lambda *_: self.proyecto.dividir(self, "h")),
+            ("Terminal abajo   (Ctrl+Shift+O)", lambda *_: self.proyecto.dividir(self, "v")),
+            ("Claude al lado", lambda *_: self.proyecto.dividir(self, "h", "claude")),
+            ("Claude abajo", lambda *_: self.proyecto.dividir(self, "v", "claude")),
+            (None, None),
+            ("Maximizar / restaurar   (Ctrl+Shift+X)", lambda *_: self.proyecto.alternar_zoom(self)),
+            ("Cerrar panel   (Ctrl+Shift+W)", lambda *_: self.proyecto.cerrar_panel(self)),
+        ]:
+            item = Gtk.SeparatorMenuItem() if texto is None else Gtk.MenuItem(label=texto)
+            if fn:
+                item.connect("activate", fn)
+            menu.append(item)
+        menu.show_all()
+        mas = Gtk.MenuButton(popup=menu, relief=Gtk.ReliefStyle.NONE, tooltip_text="Dividir, maximizar, cerrar",
+                             image=Gtk.Image.new_from_icon_name("view-more-symbolic", Gtk.IconSize.MENU))
+        self.lupa = Gtk.Button.new_from_icon_name("edit-find-symbolic", Gtk.IconSize.MENU)
+        self.lupa.set_relief(Gtk.ReliefStyle.NONE)
+        self.lupa.set_tooltip_text("Buscar en esta terminal (Ctrl+Shift+F)")
+        self.lupa.connect("clicked", lambda *_: self.cerrar_busqueda() if self.buscador.get_reveal_child() else self.abrir_busqueda())
+        cabecera.pack_start(zona_titulo, True, True, 0)
+        cabecera.pack_end(cerrar, False, False, 0)
+        cabecera.pack_end(mas, False, False, 0)
+        cabecera.pack_end(self.lupa, False, False, 0)
+        cabecera.pack_end(self.estado_lbl, False, False, 0)
+        self.pintar_cabecera(self.proyecto.color_efectivo())
+
+        t = self.term = Vte.Terminal()
+        t.set_scrollback_lines(10000)
+        t.set_font(Pango.FontDescription(self.app.fuente))
+        t.set_font_scale(self.app.escala)
+        t.set_colors(self.app.color(TEXTO), self.app.color(FONDO), [self.app.color(c) for c in PALETA])
+        t.set_mouse_autohide(True)
+        t.set_allow_hyperlink(True)
+        try:
+            t.match_add_regex(Vte.Regex.new_for_match(URL, -1, PCRE2_MULTILINE), 0)
+        except GLib.Error:
+            pass
+        t.connect("child-exited", self._al_terminar)
+        t.connect("contents-changed", self._al_cambiar)
+        t.connect("bell", lambda *_: time.time() - self.inicio > 8 and self.proyecto.marcar_actividad(campana=True))
+        t.connect("focus-in-event", self._al_enfocar)
+        t.connect("key-press-event", self._tecla)
+        t.connect("button-press-event", self._click)
+
+        cuerpo = Gtk.Box()
+        cuerpo.pack_start(t, True, True, 0)
+        cuerpo.pack_start(Gtk.Scrollbar(orientation=Gtk.Orientation.VERTICAL,
+                                        adjustment=t.get_vadjustment()), False, False, 0)
+        self.caja.pack_start(cabecera, False, False, 0)
+        self.caja.pack_start(self._crear_busqueda(), False, False, 0)
+        self.caja.pack_start(cuerpo, True, True, 0)
+        self.actualizar_cabecera()
+
+    # --- buscar en la terminal (Ctrl+Shift+F) ---
+    def _crear_busqueda(self):
+        self.buscador = Gtk.Revealer(transition_type=Gtk.RevealerTransitionType.SLIDE_DOWN, transition_duration=120)
+        caja = Gtk.Box(spacing=4)
+        caja.get_style_context().add_class("barra-busqueda")
+        self.entrada_busqueda = Gtk.SearchEntry(placeholder_text="Buscar en esta terminal", width_chars=26)
+        self.entrada_busqueda.connect("search-changed", lambda *_: self._programar_busqueda())
+        self.entrada_busqueda.connect("key-press-event", self._tecla_busqueda)
+        self.lbl_coincidencias = Gtk.Label(margin_start=4, margin_end=4)
+        self.lbl_coincidencias.get_style_context().add_class("info-git")
+        anterior = Gtk.Button.new_from_icon_name("go-up-symbolic", Gtk.IconSize.MENU)
+        anterior.set_tooltip_text("Anterior, más arriba (Enter)")
+        anterior.connect("clicked", lambda *_: self.buscar(-1))
+        siguiente = Gtk.Button.new_from_icon_name("go-down-symbolic", Gtk.IconSize.MENU)
+        siguiente.set_tooltip_text("Siguiente, más abajo (Shift+Enter)")
+        siguiente.connect("clicked", lambda *_: self.buscar(1))
+        self.btn_mayusculas = Gtk.ToggleButton(label="Aa", tooltip_text="Distinguir mayúsculas y minúsculas")
+        self.btn_regex = Gtk.ToggleButton(label=".*", tooltip_text="Expresión regular")
+        for b in (self.btn_mayusculas, self.btn_regex):
+            b.connect("toggled", lambda *_: self._buscar_ahora())
+        cerrar = Gtk.Button.new_from_icon_name("window-close-symbolic", Gtk.IconSize.MENU)
+        cerrar.set_relief(Gtk.ReliefStyle.NONE)
+        cerrar.set_tooltip_text("Cerrar la búsqueda (Esc)")
+        cerrar.connect("clicked", lambda *_: self.cerrar_busqueda())
+        caja.pack_start(self.entrada_busqueda, True, True, 0)
+        caja.pack_start(self.lbl_coincidencias, False, False, 0)
+        for w in (anterior, siguiente, self.btn_mayusculas, self.btn_regex):
+            caja.pack_start(w, False, False, 0)
+        caja.pack_end(cerrar, False, False, 0)
+        self.buscador.add(caja)
+        self._busqueda_pendiente = None
+        return self.buscador
+
+    def abrir_busqueda(self):
+        self.proyecto.mostrar_vista("terminales")
+        self.buscador.set_reveal_child(True)
+        self.entrada_busqueda.grab_focus()
+        if self.entrada_busqueda.get_text():
+            self.entrada_busqueda.select_region(0, -1)
+            self._buscar_ahora()
+
+    def cerrar_busqueda(self):
+        self.buscador.set_reveal_child(False)
+        self.term.search_set_regex(None, 0)
+        self.enfocar()
+
+    def _programar_busqueda(self):
+        # Espera a que termines de escribir un poquito antes de buscar
+        if self._busqueda_pendiente:
+            GLib.source_remove(self._busqueda_pendiente)
+        self._busqueda_pendiente = GLib.timeout_add(150, self._buscar_ahora)
+
+    def _patron(self):
+        texto = self.entrada_busqueda.get_text()
+        return texto if self.btn_regex.get_active() else re.escape(texto)
+
+    def _buscar_ahora(self):
+        self._busqueda_pendiente = None
+        texto = self.entrada_busqueda.get_text()
+        ctx = self.entrada_busqueda.get_style_context()
+        ctx.remove_class("error")
+        if not texto:
+            self.term.search_set_regex(None, 0)
+            self.lbl_coincidencias.set_text("")
+            return False
+        mayus = self.btn_mayusculas.get_active()
+        try:
+            regex = Vte.Regex.new_for_search(self._patron(), -1, PCRE2_MULTILINE | (0 if mayus else PCRE2_CASELESS))
+        except GLib.Error:
+            ctx.add_class("error")
+            self.lbl_coincidencias.set_text("expresión no válida")
+            return False
+        self.term.search_set_regex(regex, 0)
+        self.term.search_set_wrap_around(True)
+        n = self._contar(mayus)
+        if n == 0:
+            ctx.add_class("error")
+            self.lbl_coincidencias.set_text("sin resultados")
+            return False
+        self.lbl_coincidencias.set_text("" if n is None else (f"{n}+" if n >= 9999 else plural(n, "resultado")))
+        self.term.unselect_all()
+        self.term.search_find_previous()   # el más reciente: desde abajo hacia arriba
+        return False
+
+    def _contar(self, mayus):
+        try:
+            patron = re.compile(self._patron(), 0 if mayus else re.IGNORECASE)
+            flujo = Gio.MemoryOutputStream.new_resizable()
+            self.term.write_contents_sync(flujo, Vte.WriteFlags.DEFAULT, None)
+            flujo.close()
+            texto = flujo.steal_as_bytes().get_data().decode("utf-8", "replace")
+        except (re.error, GLib.Error):
+            return None   # p. ej. una regex que entiende VTE pero no Python: se busca igual, sin contar
+        n = 0
+        for _ in patron.finditer(texto):
+            n += 1
+            if n >= 9999:
+                break
+        return n
+
+    def buscar(self, direccion):
+        if not self.entrada_busqueda.get_text():
+            return
+        if not self.term.search_get_regex():
+            self._buscar_ahora()
+            return
+        encontrado = self.term.search_find_previous() if direccion < 0 else self.term.search_find_next()
+        if not encontrado:
+            self.entrada_busqueda.get_style_context().add_class("error")
+
+    def _tecla_busqueda(self, entrada, ev):
+        if ev.keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter):
+            self.buscar(1 if ev.state & Gdk.ModifierType.SHIFT_MASK else -1)
+            return True
+        if ev.keyval == Gdk.KEY_Escape:
+            self.cerrar_busqueda()
+            return True
+        return False
+
+    def pintar_cabecera(self, color):
+        pintar(self.cabecera, f".cabecera-panel {{ background: alpha({color}, 0.16); }}"
+                              f".panel.activo .cabecera-panel {{ background: alpha({color}, 0.42); }}" if color else None)
+
+    def _click_cabecera(self, widget, ev):
+        if ev.type == Gdk.EventType._2BUTTON_PRESS and ev.button == 1:
+            self.proyecto.alternar_zoom(self)
+            return True
+        return False
+
+    def actualizar_cabecera(self):
+        nombre = {"claude": "✳ Claude", "terminal": "terminal"}.get(self.tipo, self.cmd)
+        carpeta = bonita(self.cwd_actual())
+        maximizado = "⤢ maximizado   ·   " if self.proyecto.zoom is self else ""
+        self.titulo.set_text(f"{maximizado}{nombre}   ·   {carpeta}")
+        textos = {"trabajando": "trabajando…", "atencion": "necesita permiso", "listo": "listo"}
+        ctx = self.estado_lbl.get_style_context()
+        for e in ("trabajando", "atencion", "listo"):
+            ctx.remove_class(f"estado-{e}")
+        if self.tipo == "claude" and self.estado in textos:
+            ctx.add_class(f"estado-{self.estado}")
+            self.estado_lbl.set_text("● " + textos[self.estado])
+        else:
+            self.estado_lbl.set_text("")
+
+    # --- proceso ---
+    def argv(self):
+        inicial, self.inicial = self.inicial, None
+        if self.tipo == "terminal":
+            if inicial:
+                return [SHELL, "-ic", f"{inicial}; exec {shlex.quote(SHELL)}"]
+            return [SHELL]
+        if self.tipo == "claude":
+            base = f"{self.cmd} --settings {shlex.quote(str(HOOKS))}"
+            prompt = f" {shlex.quote(inicial)}" if inicial else ""
+            if self.sesion_claude and self.transcript and Path(self.transcript).exists():
+                linea = f"{base} --resume {shlex.quote(self.sesion_claude)}{prompt}"
+            elif inicial:
+                linea = base + prompt
+            elif self.continuar:
+                # Primera vez en este proyecto: retoma la última conversación que tenías ahí.
+                linea = f"{base} --continue || {{ clear; {base}; }}"
+            else:
+                linea = base
+            self.continuar = False
+        else:
+            linea = self.cmd
+        # -i carga tu ~/.bashrc (nvm, PATH, proxies). Al terminar queda una terminal abierta.
+        return [SHELL, "-ic", f"{linea}; exec {shlex.quote(SHELL)}"]
+
+    def arrancar(self):
+        if self.tipo != "claude":
+            self._restaurar_pantalla()
+        ruta = self.proyecto.ruta
+        cwd = self.cwd if os.path.isdir(self.cwd) else (ruta if os.path.isdir(ruta) else str(HOME))
+        env = [f"ORQUESTA_PANE={self.id}", f"ORQUESTA_PROYECTO={self.proyecto.clave}", f"ORQUESTA_DIR={DIR}"]
+        self.terminado = False
+        self.inicio = time.time()
+        self.term.spawn_async(Vte.PtyFlags.DEFAULT, cwd, self.argv(), env, GLib.SpawnFlags.DEFAULT,
+                              None, None, -1, None, self._al_arrancar, None)
+
+    def _al_arrancar(self, term, pid, error, *_):
+        if error:
+            term.feed(f"\r\n[orquesta] No se pudo arrancar: {error.message}\r\n".encode())
+            return
+        self.pid = pid
+
+    def _restaurar_pantalla(self):
+        archivo = SCROLL / f"{self.id}.txt"
+        try:
+            texto = archivo.read_text(encoding="utf-8").rstrip()
+        except OSError:
+            return
+        if not texto:
+            return
+        cuando = time.strftime("%d/%m %H:%M", time.localtime(archivo.stat().st_mtime))
+        bloque = texto.replace("\r", "").replace("\n", "\r\n")
+        self.term.feed(f"\x1b[2m{bloque}\x1b[0m\r\n\x1b[2;3m── restaurado de la sesión del {cuando} ──\x1b[0m\r\n".encode())
+
+    def guardar_pantalla(self, forzar=False):
+        if self.tipo == "claude" or not (self.sucio or forzar):
+            return
+        try:
+            flujo = Gio.MemoryOutputStream.new_resizable()
+            self.term.write_contents_sync(flujo, Vte.WriteFlags.DEFAULT, None)
+            flujo.close()
+            texto = flujo.steal_as_bytes().get_data().decode("utf-8", "replace")
+        except GLib.Error:
+            return
+        lineas = [l for l in texto.rstrip().split("\n") if not l.startswith("── restaurado de la sesión")]
+        lineas = lineas[-LINEAS_GUARDADAS:]
+        SCROLL.mkdir(parents=True, exist_ok=True)
+        (SCROLL / f"{self.id}.txt").write_text("\n".join(lineas) + "\n", encoding="utf-8")
+        self.sucio = False
+
+    def cwd_actual(self):
+        if self.pid:
+            try:
+                self.cwd = os.readlink(f"/proc/{self.pid}/cwd")
+            except OSError:
+                pass
+        return self.cwd
+
+    def leer_evento(self):
+        """Lee lo último que reportó el Claude de este panel (vía hooks). Devuelve True si cambió."""
+        archivo = EVENTOS / f"{self.id}.json"
+        try:
+            mtime = archivo.stat().st_mtime
+        except OSError:
+            return False
+        if mtime == self.mtime_evento:
+            return False
+        self.mtime_evento = mtime
+        info = leer_json(archivo, {})
+        if info.get("session_id"):
+            self.sesion_claude = info["session_id"]
+            self.transcript = info.get("transcript")
+        anterior = self.estado
+        evento = info.get("evento")
+        if evento in ("UserPromptSubmit", "PostToolUse"):
+            self.estado = "trabajando"
+        elif evento == "Stop":
+            self.estado = "listo"
+        elif evento == "Notification":
+            esperando = info.get("tipo") == "idle_prompt" or "waiting for your input" in (info.get("mensaje") or "")
+            self.estado = "listo" if esperando else "atencion"
+        elif evento in ("SessionStart", "SessionEnd"):
+            self.estado = "inactivo"
+        if self.estado != anterior:
+            self.proyecto.cambio_estado_claude(self, anterior, info.get("mensaje"))
+        self.actualizar_cabecera()
+        return True
+
+    def a_dict(self):
+        return {"id": self.id, "cmd": self.cmd, "cwd": self.cwd_actual(),
+                "claude_session": self.sesion_claude, "transcript": self.transcript,
+                "continuar": self.continuar, "inicial": self.inicial}
+
+    def claude_vivo(self):
+        """¿Hay un Claude corriendo en este panel? (si salió de Claude, ahí hay una terminal normal)."""
+        if not self.pid or self.terminado:
+            return False
+        for pid in procesos_de_sesion(self.pid):
+            try:
+                with open(f"/proc/{pid}/cmdline", "rb") as f:
+                    args = f.read().split(b"\0")
+            except OSError:
+                continue
+            if any(os.path.basename(a) == b"claude" for a in args[:2]):
+                return True
+        return False
+
+    def matar(self):
+        """Cierra todo lo que corre en este panel. Claude ignora el cierre de la terminal, así que hay que avisarle."""
+        if not self.pid:
+            return
+        for pid in procesos_de_sesion(self.pid):
+            for sig in (signal.SIGHUP, signal.SIGTERM):
+                try:
+                    os.kill(pid, sig)
+                except OSError:
+                    pass
+        self.pid = None
+
+    def destruir(self):
+        self.matar()
+        self.caja.destroy()
+
+    # --- eventos de la terminal ---
+    def _al_terminar(self, term, estado):
+        self.pid = None
+        if self.app.saliendo:
+            return
+        self.terminado = True
+        self.estado = "inactivo"
+        self.actualizar_cabecera()
+        term.feed(b"\r\n\x1b[2m[el proceso termin\xc3\xb3 \xc2\xb7 Enter para reiniciar \xc2\xb7 Ctrl+Shift+W para cerrar el panel]\x1b[0m\r\n")
+        self.proyecto.refrescar_fila()
+
+    def _al_cambiar(self, *_):
+        self.sucio = True
+        # Lo que sale al arrancar (bashrc, pantalla restaurada, primeras líneas) no cuenta como novedad.
+        if time.time() - self.inicio > 8 and self.tipo != "claude":
+            self.proyecto.marcar_actividad()
+
+    def enfocar(self):
+        """Marca este panel como el activo (aunque la ventana no tenga el foco del escritorio) y le da el teclado."""
+        self.proyecto.ultimo_foco = self
+        self.app.marcar_panel_activo(self)
+        self.term.grab_focus()
+        return False
+
+    def _al_enfocar(self, *_):
+        self.proyecto.ultimo_foco = self
+        self.app.marcar_panel_activo(self)
+        return False
+
+    def _tecla(self, term, ev):
+        if self.terminado and ev.keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter):
+            term.reset(True, True)
+            self.arrancar()
+            return True
+        return False
+
+    def _click(self, term, ev):
+        if ev.button == 1 and ev.state & Gdk.ModifierType.CONTROL_MASK:
+            uri = term.hyperlink_check_event(ev) or term.match_check_event(ev)[0]
+            if uri:
+                Gtk.show_uri_on_window(self.app.win, uri, ev.time)
+                return True
+        return False
+
+
+# ---------------------------------------------------------------------------
+# Selector de ramas: el botón "⎇ rama ▾" para ver en qué rama estás y cambiar
+# a otra (con buscador), traer una remota o crear una nueva.
+# ---------------------------------------------------------------------------
+
+class SelectorRamas:
+    def __init__(self, proyecto, ancho=26):
+        self.p = proyecto
+        self.app = proyecto.app
+        self.boton = Gtk.MenuButton(tooltip_text="Rama actual. Clic para cambiar de rama o crear una nueva.")
+        caja = Gtk.Box(spacing=4)
+        self.etiqueta = Gtk.Label(max_width_chars=ancho)
+        self.etiqueta.set_ellipsize(Pango.EllipsizeMode.MIDDLE)
+        caja.pack_start(self.etiqueta, True, True, 0)
+        caja.pack_start(Gtk.Image.new_from_icon_name("pan-down-symbolic", Gtk.IconSize.MENU), False, False, 0)
+        self.boton.add(caja)
+        self.pop = Gtk.Popover()
+        self.boton.set_popover(self.pop)
+        self.boton.connect("toggled", lambda b: b.get_active() and self._llenar())
+
+        contenido = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, margin=8)
+        self.aviso_tarea = Gtk.Label(xalign=0, wrap=True, max_width_chars=40)
+        self.buscar = Gtk.SearchEntry(placeholder_text="Buscar rama…")
+        self.buscar.connect("search-changed", lambda *_: self.lista.invalidate_filter())
+        self.buscar.connect("activate", lambda *_: self._elegir_primera())
+        self.lista = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+        self.lista.set_filter_func(self._filtrar)
+        self.lista.connect("row-activated", lambda _l, fila: self._elegir(fila))
+        desplazable = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, min_content_width=340,
+                                         min_content_height=120, max_content_height=380, propagate_natural_height=True)
+        desplazable.add(self.lista)
+        self.nueva = Gtk.Entry(placeholder_text="Nombre de la rama nueva (ej: fix/login)")
+        self.nueva.connect("activate", lambda *_: self._crear())
+        crear = Gtk.Button(label="Crear")
+        crear.connect("clicked", lambda *_: self._crear())
+        fila_nueva = Gtk.Box(spacing=6)
+        fila_nueva.pack_start(self.nueva, True, True, 0)
+        fila_nueva.pack_start(crear, False, False, 0)
+        self.lbl_nueva = Gtk.Label(xalign=0)
+        self.lbl_nueva.set_markup("<small><b>+ Nueva rama</b> desde donde estás (se llevan tus cambios)</small>")
+        self.zona_ramas = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        for w in (self.buscar, desplazable, Gtk.Separator(), self.lbl_nueva, fila_nueva):
+            self.zona_ramas.pack_start(w, False, False, 0)
+        contenido.pack_start(self.aviso_tarea, False, False, 0)
+        contenido.pack_start(self.zona_ramas, True, True, 0)
+        contenido.show_all()
+        self.pop.add(contenido)
+        self.actualizar()
+
+    def actualizar(self):
+        raiz = self.p.raiz_repo()
+        if not raiz or not os.path.isdir(raiz):
+            self.boton.set_no_show_all(True)
+            self.boton.hide()
+            return
+        rama = git_ok(raiz, "symbolic-ref", "--quiet", "--short", "HEAD")
+        texto = rama or f"({git_ok(raiz, 'rev-parse', '--short', 'HEAD') or 'sin commits'})"
+        if self.etiqueta.get_text() != f"⎇ {texto}":
+            self.etiqueta.set_markup(f"<b>⎇ {GLib.markup_escape_text(texto)}</b>")
+        self.boton.set_no_show_all(False)
+        self.boton.show_all()
+
+    def _llenar(self):
+        for fila in self.lista.get_children():
+            fila.destroy()
+        raiz = self.p.raiz_repo()
+        actual = git_ok(raiz, "symbolic-ref", "--quiet", "--short", "HEAD")
+        if self.p.padre:
+            self.aviso_tarea.set_markup(f"Esta tarea trabaja siempre en su rama <b>{GLib.markup_escape_text(actual or '')}</b>.\n"
+                                        "Para trabajar en otra rama, crea otra tarea.")
+            self.aviso_tarea.show()
+            self.zona_ramas.hide()
+            return
+        self.aviso_tarea.hide()
+        self.zona_ramas.show()
+        formato = "--format=%(refname:short)\t%(committerdate:relative)"
+        locales = [l.split("\t") for l in (git_ok(raiz, "for-each-ref", "--sort=-committerdate", formato, "refs/heads") or "").splitlines()]
+        remotos = set((git_ok(raiz, "remote") or "").split())
+        nombres_locales = {l[0] for l in locales}
+        remotas = [l.split("\t") for l in (git_ok(raiz, "for-each-ref", "--sort=-committerdate", formato, "refs/remotes") or "").splitlines()]
+        remotas = [r for r in remotas if not r[0].endswith("/HEAD") and r[0] not in remotos
+                   and r[0].split("/", 1)[-1] not in nombres_locales]
+        # ramas que ya están abiertas en una tarea (git no deja tener la misma rama en dos carpetas)
+        en_tareas = {t.rama: t.nombre for t in self.p.tareas}
+        for nombre, *resto in locales:
+            self.lista.add(self._fila(nombre, resto[0] if resto else "", nombre == actual, False, en_tareas.get(nombre)))
+        if remotas:
+            titulo = Gtk.ListBoxRow(activatable=False, selectable=False)
+            titulo.rama = None
+            lbl = Gtk.Label(xalign=0, margin_top=6, margin_start=4)
+            lbl.set_markup("<small><b>Remotas</b> (al elegir una se crea la rama local vinculada)</small>")
+            titulo.add(lbl)
+            self.lista.add(titulo)
+            for nombre, *resto in remotas[:80]:
+                self.lista.add(self._fila(nombre, resto[0] if resto else "", False, True, None))
+        self.lista.show_all()
+        self.buscar.set_text("")
+        self.nueva.set_text("")
+        self.buscar.grab_focus()
+
+    def _fila(self, nombre, cuando, actual, remota, tarea):
+        fila = Gtk.ListBoxRow()
+        fila.rama, fila.remota, fila.actual, fila.tarea = nombre, remota, actual, tarea
+        caja = Gtk.Box(spacing=8, margin_start=4, margin_end=4, margin_top=3, margin_bottom=3)
+        etiqueta = Gtk.Label(xalign=0)
+        etiqueta.set_ellipsize(Pango.EllipsizeMode.MIDDLE)
+        esc = GLib.markup_escape_text(nombre)
+        if actual:
+            etiqueta.set_markup(f"<span foreground='#539bf5'><b>● {esc}</b></span>")
+        elif remota:
+            etiqueta.set_markup(f"<span alpha='75%'>☁ {esc}</span>")
+        else:
+            etiqueta.set_markup(f"  {esc}")
+        detalle = Gtk.Label(label=f"tarea {tarea}" if tarea else cuando)
+        detalle.get_style_context().add_class("info-git")
+        caja.pack_start(etiqueta, True, True, 0)
+        caja.pack_end(detalle, False, False, 0)
+        fila.add(caja)
+        if tarea:
+            fila.set_tooltip_text(f"La usa la tarea «{tarea}»: ábrela desde la lista de la izquierda")
+        return fila
+
+    def _filtrar(self, fila):
+        texto = self.buscar.get_text().strip().lower()
+        if not texto:
+            return True
+        return bool(fila.rama) and texto in fila.rama.lower()
+
+    def _elegir_primera(self):
+        for fila in self.lista.get_children():
+            if fila.rama and fila.get_child_visible() and self._filtrar(fila):
+                return self._elegir(fila)
+
+    def _elegir(self, fila):
+        if not fila.rama or fila.actual:
+            self.pop.popdown()
+            return
+        if fila.tarea:
+            self.pop.popdown()
+            tarea = next((t for t in self.p.tareas if t.nombre == fila.tarea), None)
+            if tarea:
+                self.app.lista.select_row(tarea.fila)
+            return
+        self.pop.popdown()
+        self.p.cambiar_rama(fila.rama, remota=fila.remota)
+
+    def _crear(self):
+        nombre = self.nueva.get_text().strip()
+        if not nombre:
+            return
+        raiz = self.p.raiz_repo()
+        if git_ok(raiz, "check-ref-format", "--branch", nombre) is None:
+            self.lbl_nueva.set_markup(f"<small><span foreground='#ffa348'>«{GLib.markup_escape_text(nombre)}» no sirve como nombre de rama</span></small>")
+            return
+        if git_ok(raiz, "rev-parse", "--verify", "--quiet", f"refs/heads/{nombre}") is not None:
+            self.lbl_nueva.set_markup(f"<small><span foreground='#ffa348'>Ya existe la rama «{GLib.markup_escape_text(nombre)}»</span></small>")
+            return
+        self.pop.popdown()
+        self.p.cambiar_rama(nombre, nueva=True)
+
+
+# ---------------------------------------------------------------------------
+# Vista "Cambios": el diff del proyecto o tarea, con comentarios por línea que
+# se le mandan a Claude.
+# ---------------------------------------------------------------------------
+
+class Revisor:
+    MAX_LINEAS = 4000
+
+    def __init__(self, proyecto):
+        self.p = proyecto
+        self.app = proyecto.app
+        self.ref = "HEAD"
+        self.indice = {}         # estado de git status de cada archivo con cambios sin commitear
+        self.archivo = None      # ruta del archivo que se está viendo
+        self.lineas = []         # por cada línea del diff: (archivo, nro_viejo, nro_nuevo, signo, texto) o None
+        self._crear_widgets()
+
+    def _crear_widgets(self):
+        self.caja = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL)
+
+        izquierda = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        cabecera = Gtk.Box(spacing=6, margin=8)
+        self.lbl_total = Gtk.Label(xalign=0)
+        self.lbl_total.set_ellipsize(Pango.EllipsizeMode.END)
+        refrescar = Gtk.Button.new_from_icon_name("view-refresh-symbolic", Gtk.IconSize.BUTTON)
+        refrescar.set_tooltip_text("Actualizar")
+        refrescar.connect("clicked", lambda *_: self.actualizar())
+        self.chk_todos = Gtk.CheckButton(tooltip_text="Incluir o quitar todos los archivos del próximo commit")
+        self.id_todos = self.chk_todos.connect("toggled", self._marcar_todos)
+        cabecera.pack_start(self.chk_todos, False, False, 0)
+        cabecera.pack_start(self.lbl_total, True, True, 0)
+        cabecera.pack_end(refrescar, False, False, 0)
+        self.lista = Gtk.ListBox(selection_mode=Gtk.SelectionMode.BROWSE)
+        self.lista.connect("row-selected", self._al_elegir)
+        lateral = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
+        lateral.add(self.lista)
+        izquierda.pack_start(cabecera, False, False, 0)
+        izquierda.pack_start(lateral, True, True, 0)
+        izquierda.pack_start(self._crear_commit(), False, False, 0)
+
+        derecha = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        barra = Gtk.Box(spacing=6)
+        barra.get_style_context().add_class("barra-proyecto")
+        self.lbl_archivo = Gtk.Label(xalign=0)
+        self.lbl_archivo.set_ellipsize(Pango.EllipsizeMode.START)
+        self.lbl_ayuda = Gtk.Label(label="Selecciona líneas y pulsa Comentar (o doble clic)", xalign=1)
+        self.lbl_ayuda.get_style_context().add_class("info-git")
+        comentar = Gtk.Button(label="Comentar", image=Gtk.Image.new_from_icon_name("document-edit-symbolic", Gtk.IconSize.BUTTON),
+                              always_show_image=True, tooltip_text="Comentar las líneas seleccionadas (Enter)")
+        comentar.connect("clicked", lambda *_: self.comentar())
+        abrir = Gtk.Button.new_from_icon_name("document-open-symbolic", Gtk.IconSize.BUTTON)
+        abrir.set_tooltip_text("Abrir el archivo")
+        abrir.connect("clicked", lambda *_: self._abrir_archivo())
+        barra.pack_start(self.lbl_archivo, True, True, 0)
+        barra.pack_end(abrir, False, False, 0)
+        barra.pack_end(comentar, False, False, 0)
+        barra.pack_end(self.lbl_ayuda, False, False, 6)
+
+        self.vista = Gtk.TextView(editable=False, cursor_visible=True, monospace=True, wrap_mode=Gtk.WrapMode.NONE,
+                                  left_margin=4, top_margin=4, bottom_margin=4)
+        self.vista.connect("key-press-event", self._tecla)
+        self.vista.connect("button-press-event", self._click)
+        buf = self.vista.get_buffer()
+        buf.create_tag("gutter", foreground="#6c7086")
+        buf.create_tag("mas", paragraph_background="#163521")
+        buf.create_tag("menos", paragraph_background="#3a1b20")
+        buf.create_tag("hunk", foreground="#89b4fa", paragraph_background="#1b2133")
+        buf.create_tag("info", foreground="#a6adc8", style=Pango.Style.ITALIC)
+        buf.create_tag("comentado", paragraph_background="#4a3d12")
+        desplazable = Gtk.ScrolledWindow()
+        desplazable.get_style_context().add_class("diff")
+        desplazable.add(self.vista)
+
+        self.zona = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        self.zona.get_style_context().add_class("zona-comentarios")
+        cab = Gtk.Box(spacing=6, margin=6)
+        self.lbl_comentarios = Gtk.Label(xalign=0, margin_start=4)
+        enviar = Gtk.Button(label="Enviar a Claude", image=Gtk.Image.new_from_icon_name("mail-send-symbolic", Gtk.IconSize.BUTTON),
+                            always_show_image=True, tooltip_text="Le pega los comentarios al Claude de este proyecto y los envía")
+        enviar.get_style_context().add_class("suggested-action")
+        enviar.connect("clicked", lambda *_: self.enviar())
+        descartar = Gtk.Button(label="Descartar")
+        descartar.connect("clicked", lambda *_: self._descartar())
+        cab.pack_start(self.lbl_comentarios, True, True, 0)
+        cab.pack_end(enviar, False, False, 0)
+        cab.pack_end(descartar, False, False, 0)
+        self.lista_comentarios = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+        self.lista_comentarios.connect("row-activated", lambda _l, fila: self.ir_a(fila.comentario))
+        lista = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, max_content_height=150, propagate_natural_height=True)
+        lista.add(self.lista_comentarios)
+        self.zona.pack_start(cab, False, False, 0)
+        self.zona.pack_start(lista, False, False, 0)
+        self.zona.set_no_show_all(True)
+
+        derecha.pack_start(barra, False, False, 0)
+        derecha.pack_start(desplazable, True, True, 0)
+        derecha.pack_start(self.zona, False, False, 0)
+        self.caja.pack1(izquierda, False, False)
+        self.caja.pack2(derecha, True, False)
+        self.caja.set_position(290)
+        self.caja.show_all()
+
+    # --- commit, push y pull ---
+    def _crear_commit(self):
+        caja = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, margin=8)
+        caja.get_style_context().add_class("zona-commit")
+
+        sync = Gtk.Box(spacing=4)
+        self.selector = SelectorRamas(self.p, ancho=14)
+        self.btn_pull = Gtk.Button(label="↓ Pull", tooltip_text="Traer los cambios nuevos de la rama remota")
+        self.btn_push = Gtk.Button(label="↑ Push", tooltip_text="Subir tus commits a la rama remota")
+        self.btn_fetch = Gtk.Button(label="Fetch", tooltip_text="Consultar si hay cambios nuevos en el remoto (sin tocar tu carpeta)")
+        self.btn_pull.connect("clicked", lambda *_: self._sincronizar(self.p.git_pull))
+        self.btn_push.connect("clicked", lambda *_: self._sincronizar(self.p.git_push))
+        self.btn_fetch.connect("clicked", lambda *_: self._sincronizar(self.p.git_fetch))
+        sync.pack_start(self.selector.boton, False, False, 0)
+        for b in (self.btn_fetch, self.btn_push, self.btn_pull):
+            sync.pack_end(b, False, False, 0)
+
+        self.mensaje = Gtk.TextView(wrap_mode=Gtk.WrapMode.WORD_CHAR, top_margin=6, bottom_margin=6,
+                                    left_margin=6, right_margin=6, accepts_tab=False)
+        self.mensaje.connect("key-press-event", self._tecla_mensaje)
+        marco = Gtk.ScrolledWindow(min_content_height=70, max_content_height=160, propagate_natural_height=True,
+                                   hscrollbar_policy=Gtk.PolicyType.NEVER)
+        marco.add(self.mensaje)
+        marco.set_shadow_type(Gtk.ShadowType.IN)
+        capa = Gtk.Overlay()
+        capa.add(marco)
+        pista = Gtk.Label(label="Mensaje del commit  (Ctrl+Enter para confirmar)", xalign=0, yalign=0,
+                          margin_start=9, margin_top=7, halign=Gtk.Align.START, valign=Gtk.Align.START)
+        pista.get_style_context().add_class("info-git")
+        capa.add_overlay(pista)
+        capa.set_overlay_pass_through(pista, True)
+        self.mensaje.get_buffer().connect("changed", lambda b: pista.set_visible(b.get_char_count() == 0))
+
+        botones = Gtk.Box(spacing=6)
+        self.btn_claude = Gtk.Button(label="✨ Mensaje con Claude",
+                                     tooltip_text="Claude (Haiku) escribe el mensaje mirando los cambios marcados.\n"
+                                                  "Lo puedes corregir antes de confirmar. Gasta muy poco.")
+        self.btn_claude.connect("clicked", lambda *_: self.generar_mensaje())
+        commit = Gtk.Box()
+        commit.get_style_context().add_class("linked")
+        self.btn_commit = Gtk.Button(label="Commit", tooltip_text="Confirmar los archivos marcados (Ctrl+Enter)")
+        self.btn_commit.get_style_context().add_class("suggested-action")
+        self.btn_commit.connect("clicked", lambda *_: self.commit())
+        menu = Gtk.Menu()
+        item = Gtk.MenuItem(label="Commit y push")
+        item.connect("activate", lambda *_: self.commit(y_push=True))
+        menu.append(item)
+        menu.show_all()
+        self.btn_commit_mas = Gtk.MenuButton(popup=menu, tooltip_text="Más opciones")
+        self.btn_commit_mas.get_style_context().add_class("suggested-action")
+        commit.pack_start(self.btn_commit, False, False, 0)
+        commit.pack_start(self.btn_commit_mas, False, False, 0)
+        self.girando = Gtk.Spinner()
+        botones.pack_start(self.btn_claude, False, False, 0)
+        botones.pack_start(self.girando, False, False, 0)
+        botones.pack_end(commit, False, False, 0)
+
+        self.lbl_resultado = Gtk.Label(xalign=0, wrap=True, max_width_chars=40)
+        self.lbl_resultado.get_style_context().add_class("info-git")
+
+        caja.pack_start(sync, False, False, 0)
+        caja.pack_start(capa, False, False, 0)
+        caja.pack_start(botones, False, False, 0)
+        caja.pack_start(self.lbl_resultado, False, False, 0)
+        return caja
+
+    def _tecla_mensaje(self, vista, ev):
+        if ev.keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter) and ev.state & Gdk.ModifierType.CONTROL_MASK:
+            self.commit()
+            return True
+        return False
+
+    def _texto_mensaje(self):
+        b = self.mensaje.get_buffer()
+        return b.get_text(b.get_start_iter(), b.get_end_iter(), False).strip()
+
+    def _ocupado(self, ocupado, texto=""):
+        for b in (self.btn_commit, self.btn_commit_mas, self.btn_claude, self.btn_pull, self.btn_push, self.btn_fetch):
+            b.set_sensitive(not ocupado)
+        (self.girando.start if ocupado else self.girando.stop)()
+        if texto or ocupado:
+            self.lbl_resultado.set_text(texto)
+
+    def actualizar_sync(self):
+        e = self.p.estado_remoto()
+        if not e:
+            return
+        self.selector.actualizar()
+        self.btn_push.set_tooltip_text(f"Subir tus commits a {e['upstream']}" if e["upstream"]
+                                       else "Esta rama todavía no está publicada: la sube al remoto y la deja vinculada")
+        self.btn_pull.set_label(f"↓ Pull {e['atras']}" if e["atras"] else "↓ Pull")
+        if e["upstream"]:
+            self.btn_push.set_label(f"↑ Push {e['adelante']}" if e["adelante"] else "↑ Push")
+        else:
+            self.btn_push.set_label("↑ Publicar")
+        self.btn_pull.set_sensitive(bool(e["upstream"]))
+        tiene_remoto = bool(e["remotos"])
+        self.btn_push.set_sensitive(tiene_remoto and bool(e["rama"]))
+        self.btn_fetch.set_sensitive(tiene_remoto)
+
+    def _sincronizar(self, accion):
+        self._ocupado(True, "Hablando con el remoto…")
+
+        def fin(ok):
+            self._ocupado(False, "✓ Listo" if ok else "")
+            self.actualizar()
+            self.app.refrescar_git(self.p)
+
+        accion(fin)
+
+    # --- marcar archivos para el commit (git add / git restore --staged) ---
+    def _estado_de(self, ruta):
+        """"marcado", "parcial", "sin marcar" o None si no tiene cambios sin commitear."""
+        xy = self.indice.get(ruta)
+        if not xy:
+            return None
+        if xy == "??" or xy[0] == " ":
+            return "sin marcar"
+        return "marcado" if xy[1] == " " else "parcial"
+
+    def _poner_marca(self, chk, estado):
+        chk.handler_block(chk.id_toggled)
+        chk.set_inconsistent(estado == "parcial")
+        chk.set_active(estado == "marcado")
+        chk.handler_unblock(chk.id_toggled)
+        chk.set_tooltip_text({"marcado": "Va en el próximo commit", "parcial": "Una parte va en el próximo commit",
+                              "sin marcar": "No va en el próximo commit"}[estado])
+
+    def _marcar(self, chk, a):
+        incluir = chk.get_active() or chk.get_inconsistent()
+        raiz = self.raiz()
+        rutas = [r for r in (a.get("viejo"), a["ruta"]) if r]
+        try:
+            if incluir:
+                git(raiz, "add", "-A", "--", *rutas)
+            else:
+                try:
+                    git(raiz, "restore", "--staged", "--", *rutas)
+                except ErrorGit:
+                    git(raiz, "rm", "--cached", "-q", "--", *rutas)   # repo sin commits todavía
+        except ErrorGit as e:
+            self.app.aviso("No se pudo cambiar el archivo en el commit", str(e))
+        self.refrescar_marcas()
+
+    def _marcar_todos(self, chk):
+        raiz = self.raiz()
+        if chk.get_active() or chk.get_inconsistent():
+            git_ok(raiz, "add", "-A")
+        elif git_ok(raiz, "reset", "-q") is None:
+            git_ok(raiz, "rm", "-r", "--cached", "-q", ".")
+        self.refrescar_marcas()
+
+    def refrescar_marcas(self):
+        """Actualiza las casillas sin rearmar la lista (no se pierde lo que estabas mirando)."""
+        self.indice = estado_index(self.raiz())
+        cuantos = marcados = 0
+        for fila in self.lista.get_children():
+            chk = getattr(fila, "marca", None)
+            if not chk:
+                continue
+            estado = self._estado_de(fila.archivo["ruta"])
+            if estado:
+                self._poner_marca(chk, estado)
+                cuantos += 1
+                marcados += estado != "sin marcar"
+        self.chk_todos.handler_block(self.id_todos)
+        self.chk_todos.set_sensitive(cuantos > 0)
+        self.chk_todos.set_active(cuantos > 0 and marcados == cuantos)
+        self.chk_todos.set_inconsistent(0 < marcados < cuantos)
+        self.chk_todos.handler_unblock(self.id_todos)
+        if cuantos:
+            self.btn_commit.set_label(f"Commit ({marcados})" if marcados else "Commit")
+        else:
+            self.btn_commit.set_label("Commit")
+
+    def commit(self, y_push=False):
+        raiz = self.raiz()
+        mensaje = self._texto_mensaje()
+        if not mensaje:
+            self.lbl_resultado.set_text("Escribe un mensaje (o pídeselo a Claude).")
+            self.mensaje.grab_focus()
+            return
+        hay_marcados = subprocess.run(["git", "-C", raiz, "diff", "--cached", "--quiet"]).returncode == 1
+        if not hay_marcados:
+            if not self.indice:
+                self.lbl_resultado.set_text("No hay cambios sin commitear.")
+                return
+            if not self.app.confirmar("No marcaste ningún archivo", f"¿Incluir los {plural(len(self.indice), 'archivo')} con cambios en este commit?",
+                                      "Incluir todo y commitear", destructivo=False):
+                return
+            git_ok(raiz, "add", "-A")
+        self._ocupado(True, "Haciendo el commit…")
+
+        def fin(ok, salida):
+            self._ocupado(False)
+            if not ok:
+                self.lbl_resultado.set_text("")
+                self.app.aviso_salida("No se pudo hacer el commit", salida)
+                self.refrescar_marcas()
+                return
+            self.mensaje.get_buffer().set_text("")
+            ultimo = git_ok(raiz, "log", "-1", "--format=%h  %s") or ""
+            self.lbl_resultado.set_text(f"✓ Commit hecho: {ultimo}")
+            self.actualizar()
+            self.app.refrescar_git(self.p)
+            if y_push:
+                self._sincronizar(self.p.git_push)
+
+        self.app.correr(raiz, ["git", "commit", "-F", "-"], fin, entrada=mensaje + "\n")
+
+    def generar_mensaje(self):
+        """Le pide a Claude (Haiku, sin herramientas y sin guardar la conversación) un mensaje para el commit."""
+        raiz = self.raiz()
+        diff = salida_de(["git", "-C", raiz, "diff", "--cached", "--no-color"])
+        cuales = "los cambios marcados"
+        if not diff.strip():
+            diff = salida_de(["git", "-C", raiz, "diff", "HEAD", "--no-color"])
+            nuevos = [r for r, xy in estado_index(raiz).items() if xy == "??"]
+            if nuevos:
+                diff += "\nArchivos nuevos:\n" + "\n".join(nuevos[:100])
+            cuales = "todos los cambios"
+        if not diff.strip():
+            self.lbl_resultado.set_text("No hay cambios para describir.")
+            return
+        estilo = salida_de(["git", "-C", raiz, "log", "--no-merges", "-n", "15", "--format=%s"])
+        prompt = ("Escribe el mensaje de commit para estos cambios de git. Imita el estilo de los commits anteriores del "
+                  "repositorio (idioma, prefijos como feat/fix/chore con su alcance entre paréntesis, largo). "
+                  "Responde SOLO con el mensaje, sin comillas, sin bloques de código y sin explicaciones. "
+                  "Primera línea de menos de 72 caracteres; si hace falta, una línea en blanco y un cuerpo breve.\n\n"
+                  f"Commits anteriores:\n{estilo or '(todavía no hay)'}\n\nCambios ({cuales}):\n{diff[:60000]}")
+        self._ocupado(True, f"Claude está leyendo {cuales}…")
+
+        def fin(ok, salida):
+            self._ocupado(False)
+            texto = salida.strip().strip("`").strip()
+            if texto.startswith(("text\n", "markdown\n")):
+                texto = texto.split("\n", 1)[1].strip()
+            if not ok or not texto:
+                self.lbl_resultado.set_text("")
+                self.app.aviso_salida("Claude no pudo escribir el mensaje", salida or "Sin respuesta.")
+                return
+            self.mensaje.get_buffer().set_text(texto)
+            self.lbl_resultado.set_text("Revisa el mensaje y confirma con Commit (Ctrl+Enter).")
+            self.mensaje.grab_focus()
+
+        self.app.correr(raiz, ["claude", "-p", "--model", "haiku", "--no-session-persistence", "--tools", "",
+                               "--strict-mcp-config"], fin, entrada=prompt)
+
+    # --- datos de git ---
+    def raiz(self):
+        return self.p.worktree if self.p.padre else self.p.git_top
+
+    def describir(self):
+        if self.p.padre:
+            return f"respecto de {self.p.base} (commits + sin commitear)"
+        return "sin commitear"
+
+    def actualizar(self):
+        raiz = self.raiz()
+        if not raiz or not os.path.isdir(raiz):
+            return self._mensaje("La carpeta no existe.")
+        self.ref = (git_ok(raiz, "merge-base", self.p.base, "HEAD") or self.p.base) if self.p.padre else "HEAD"
+        try:
+            numstat = git(raiz, "diff", "--numstat", "-z", "-M", self.ref)
+            estados = git(raiz, "diff", "--name-status", "-z", "-M", self.ref)
+            nuevos = git(raiz, "ls-files", "--others", "--exclude-standard", "-z")
+        except ErrorGit as e:
+            return self._mensaje(f"No se pudo leer git:\n{e}")
+        archivos = parsear_cambios(numstat, estados, nuevos, raiz)
+        self.indice = estado_index(raiz)
+        self.firma = (numstat, estados, nuevos, tuple(sorted(self.indice.items())))
+        for fila in self.lista.get_children():
+            fila.destroy()
+        elegida = None
+        for a in archivos:
+            fila = self._fila(a)
+            self.lista.add(fila)
+            if a["ruta"] == self.archivo:
+                elegida = fila
+        self.lista.show_all()
+        mas = sum(int(a["mas"]) for a in archivos if a["mas"].isdigit())
+        menos = sum(int(a["menos"]) for a in archivos if a["menos"].isdigit())
+        self.lbl_total.set_markup(f"<b>{plural(len(archivos), 'archivo')}</b>  <span foreground='#a6e3a1'>+{mas}</span> "
+                                  f"<span foreground='#f38ba8'>−{menos}</span>" if archivos else "<b>Sin cambios</b>")
+        self.lbl_total.set_tooltip_text(f"Cambios {self.describir()}")
+        if not archivos:
+            self.archivo = None
+            self._mensaje(f"No hay cambios {self.describir()}.")
+        else:
+            self.lista.select_row(elegida or self.lista.get_row_at_index(0))   # filas nuevas: siempre relee el diff
+        self.refrescar_marcas()
+        self.actualizar_sync()
+        self.refrescar_comentarios()
+
+    def refresco_suave(self):
+        """Cada pocos segundos: si algo cambió en git (Claude editó, hiciste un commit en la terminal), rearma la lista."""
+        raiz = self.raiz()
+        if not raiz or not os.path.isdir(raiz):
+            return
+        ref = (git_ok(raiz, "merge-base", self.p.base, "HEAD") or self.p.base) if self.p.padre else "HEAD"
+        firma = (salida_de(["git", "-C", raiz, "diff", "--numstat", "-z", "-M", ref]),
+                 salida_de(["git", "-C", raiz, "diff", "--name-status", "-z", "-M", ref]),
+                 salida_de(["git", "-C", raiz, "ls-files", "--others", "--exclude-standard", "-z"]),
+                 tuple(sorted(estado_index(raiz).items())))
+        firma = tuple(f.strip() if isinstance(f, str) else f for f in firma)
+        if firma != tuple(f.strip() if isinstance(f, str) else f for f in getattr(self, "firma", ())):
+            self.actualizar()
+        else:
+            self.actualizar_sync()
+
+    def _fila(self, a):
+        fila = Gtk.ListBoxRow()
+        fila.archivo = a
+        fila.set_tooltip_text(f"{a['ruta']} ({NOMBRES_ESTADO.get(a['estado'], a['estado'])})")
+        caja = Gtk.Box(spacing=8)
+        caja.get_style_context().add_class("archivo-diff")
+        estado = Gtk.Label()
+        estado.set_markup(f"<tt><b><span foreground='{COLORES_ESTADO.get(a['estado'], '#cdd6f4')}'>"
+                          f"{'N' if a['estado'] == '?' else a['estado']}</span></b></tt>")
+        textos = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        carpeta, nombre = os.path.split(a["ruta"])
+        lbl = Gtk.Label(label=nombre, xalign=0)
+        lbl.set_ellipsize(Pango.EllipsizeMode.END)
+        textos.pack_start(lbl, False, False, 0)
+        if carpeta:
+            d = Gtk.Label(label=carpeta + "/", xalign=0)
+            d.set_ellipsize(Pango.EllipsizeMode.START)
+            d.get_style_context().add_class("dir")
+            textos.pack_start(d, False, False, 0)
+        cifras = Gtk.Label()
+        if a["mas"] == "-":
+            cifras.set_markup("<small>binario</small>")
+        else:
+            cifras.set_markup(f"<small><span foreground='#a6e3a1'>+{a['mas']}</span> "
+                              f"<span foreground='#f38ba8'>−{a['menos']}</span></small>")
+        marca = self._estado_de(a["ruta"])
+        if marca:
+            chk = Gtk.CheckButton()
+            chk.id_toggled = chk.connect("toggled", self._marcar, a)
+            self._poner_marca(chk, marca)
+            fila.marca = chk
+            caja.pack_start(chk, False, False, 0)
+        else:
+            # En una tarea: archivo que ya está en un commit de la rama (no hay nada que marcar)
+            hecho = Gtk.Label()
+            hecho.set_markup("<span alpha='45%'>✓</span>")
+            hecho.set_tooltip_text("Ya está en un commit de esta rama")
+            caja.pack_start(hecho, False, False, 4)
+        caja.pack_start(estado, False, False, 0)
+        caja.pack_start(textos, True, True, 0)
+        caja.pack_end(cifras, False, False, 0)
+        fila.add(caja)
+        return fila
+
+    def _al_elegir(self, lista, fila):
+        if fila:
+            self.archivo = fila.archivo["ruta"]
+            self._mostrar_diff(fila.archivo)
+
+    def _mensaje(self, texto):
+        for fila in self.lista.get_children():
+            fila.destroy()
+        self.lbl_total.set_markup("<b>Cambios</b>")
+        self.lbl_archivo.set_text("")
+        self.lineas = []
+        buf = self.vista.get_buffer()
+        buf.set_text("")
+        buf.insert_with_tags_by_name(buf.get_end_iter(), "\n  " + texto, "info")
+
+    # --- diff ---
+    def _mostrar_diff(self, a):
+        raiz = self.raiz()
+        if a["estado"] == "?":
+            salida = salida_de(["git", "-C", raiz, "diff", "--no-index", "--no-color", "--", "/dev/null", a["ruta"]])
+        else:
+            rutas = [a["viejo"], a["ruta"]] if a["viejo"] else [a["ruta"]]
+            salida = salida_de(["git", "-C", raiz, "diff", "--no-color", "--no-ext-diff", "-M", self.ref, "--", *rutas])
+        titulo = a["ruta"] if not a["viejo"] else f"{a['viejo']} → {a['ruta']}"
+        self.lbl_archivo.set_markup(f"<b>{GLib.markup_escape_text(titulo)}</b>  "
+                                    f"<small>{NOMBRES_ESTADO.get(a['estado'], '')}</small>")
+        buf = self.vista.get_buffer()
+        buf.set_text("")
+        self.lineas = []
+        archivo = a["ruta"]
+
+        def info(texto, tag="info"):
+            buf.insert_with_tags_by_name(buf.get_end_iter(), texto + "\n", tag)
+            self.lineas.append(None)
+
+        viejo = nuevo = 0
+        en_hunk = False
+        renglones = salida.splitlines()
+        for n, linea in enumerate(renglones):
+            if n >= self.MAX_LINEAS:
+                info(f"… el diff sigue ({len(renglones) - n} líneas más). Ábrelo en tu editor para verlo entero.")
+                break
+            if linea.startswith("@@"):
+                m = re.match(r"@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@(.*)", linea)
+                if m:
+                    viejo, nuevo = int(m.group(1)), int(m.group(2))
+                    en_hunk = True
+                    info(f"{'':>11} @@ línea {nuevo}{m.group(3)}", "hunk")
+                continue
+            if not en_hunk:
+                if linea.startswith("Binary files") or linea.startswith("Archivos binarios"):
+                    info("Archivo binario: no se muestra el diff.")
+                elif linea.startswith("rename from"):
+                    info(f"Renombrado desde {linea[12:]}")
+                elif linea.startswith("deleted file"):
+                    info("Archivo borrado.")
+                continue
+            if linea.startswith("\\"):
+                info(f"{'':>12}(sin salto de línea al final)")
+                continue
+            signo, texto = linea[:1], linea[1:]
+            if signo == "+":
+                v, nv, tag = None, nuevo, "mas"
+                nuevo += 1
+            elif signo == "-":
+                v, nv, tag = viejo, None, "menos"
+                viejo += 1
+            else:
+                v, nv, tag = viejo, nuevo, None
+                viejo += 1
+                nuevo += 1
+            margen = f"{'' if v is None else v:>5} {'' if nv is None else nv:>5} "
+            buf.insert_with_tags_by_name(buf.get_end_iter(), margen, *(["gutter", tag] if tag else ["gutter"]))
+            if tag:
+                buf.insert_with_tags_by_name(buf.get_end_iter(), f"{signo or ' '}{texto}\n", tag)
+            else:
+                buf.insert(buf.get_end_iter(), f" {texto}\n")
+            self.lineas.append((archivo, v, nv, signo or " ", texto))
+        if not self.lineas:
+            info("Sin diferencias de texto.")
+        buf.place_cursor(buf.get_start_iter())
+        self.marcar_comentadas()
+
+    def _comentada(self, e):
+        archivo, viejo, nuevo = e[0], e[1], e[2]
+        for c in self.p.comentarios:
+            if c["archivo"] == archivo and ((nuevo is not None and nuevo in c["nuevos"]) or
+                                            (nuevo is None and viejo in c["viejos"])):
+                return True
+        return False
+
+    def marcar_comentadas(self):
+        buf = self.vista.get_buffer()
+        buf.remove_tag_by_name("comentado", buf.get_start_iter(), buf.get_end_iter())
+        for i, e in enumerate(self.lineas):
+            if e and self._comentada(e):
+                ini = buf.get_iter_at_line(i)
+                fin = ini.copy()
+                fin.forward_to_line_end()
+                buf.apply_tag_by_name("comentado", ini, fin)
+
+    def _abrir_archivo(self):
+        if self.archivo and self.raiz():
+            ruta = Path(self.raiz()) / self.archivo
+            if ruta.exists():
+                Gtk.show_uri_on_window(self.app.win, ruta.as_uri(), Gtk.get_current_event_time())
+
+    # --- comentarios ---
+    def _tecla(self, vista, ev):
+        if ev.keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter):
+            self.comentar()
+            return True
+        return False
+
+    def _click(self, vista, ev):
+        if ev.type == Gdk.EventType._2BUTTON_PRESS and ev.button == 1:
+            GLib.idle_add(self.comentar)
+        return False
+
+    def comentar(self):
+        buf = self.vista.get_buffer()
+        if buf.get_has_selection():
+            ini, fin = buf.get_selection_bounds()
+        else:
+            ini = buf.get_iter_at_mark(buf.get_insert())
+            fin = ini.copy()
+        l0, l1 = ini.get_line(), fin.get_line()
+        if l1 > l0 and fin.starts_line():
+            l1 -= 1
+        elegidas = [e for e in self.lineas[l0:l1 + 1] if e]
+        if not elegidas:
+            self.lbl_ayuda.set_markup("<b>Primero selecciona líneas del diff</b>")
+            return False
+        comentario = {"archivo": elegidas[0][0],
+                      "nuevos": sorted({e[2] for e in elegidas if e[2] is not None}),
+                      "viejos": sorted({e[1] for e in elegidas if e[2] is None}),
+                      "codigo": [f"{e[3]}{e[4]}" for e in elegidas][:15]}
+        rect = self.vista.get_iter_location(ini)
+        rect.x, rect.y = self.vista.buffer_to_window_coords(Gtk.TextWindowType.WIDGET, rect.x, rect.y)
+        rect.y += rect.height
+        rect.height = 1
+        pop = Gtk.Popover(relative_to=self.vista, position=Gtk.PositionType.BOTTOM)
+        pop.set_pointing_to(rect)
+        caja = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, margin=10)
+        titulo = Gtk.Label(xalign=0)
+        titulo.set_markup(f"<b>Comentario</b>  <tt>{GLib.markup_escape_text(referencia(comentario))}</tt>")
+        texto = Gtk.TextView(wrap_mode=Gtk.WrapMode.WORD_CHAR, top_margin=6, bottom_margin=6, left_margin=6, right_margin=6)
+        marco = Gtk.ScrolledWindow(min_content_height=80, min_content_width=440, hscrollbar_policy=Gtk.PolicyType.NEVER)
+        marco.add(texto)
+        botones = Gtk.Box(spacing=6)
+        ayuda = Gtk.Label(label="Ctrl+Enter para guardar", xalign=0)
+        ayuda.get_style_context().add_class("info-git")
+        cancelar = Gtk.Button(label="Cancelar")
+        guardar = Gtk.Button(label="Guardar")
+        guardar.get_style_context().add_class("suggested-action")
+        botones.pack_start(ayuda, True, True, 0)
+        botones.pack_end(guardar, False, False, 0)
+        botones.pack_end(cancelar, False, False, 0)
+        caja.pack_start(titulo, False, False, 0)
+        caja.pack_start(marco, True, True, 0)
+        caja.pack_start(botones, False, False, 0)
+        pop.add(caja)
+
+        def al_guardar(*_):
+            b = texto.get_buffer()
+            escrito = b.get_text(b.get_start_iter(), b.get_end_iter(), False).strip()
+            if escrito:
+                comentario["texto"] = escrito
+                self.p.comentarios.append(comentario)
+                self.refrescar_comentarios()
+                self.marcar_comentadas()
+                self.app.sesion_cambiada()
+            pop.popdown()
+
+        def tecla(_w, ev):
+            if ev.keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter) and ev.state & Gdk.ModifierType.CONTROL_MASK:
+                al_guardar()
+                return True
+            return False
+
+        guardar.connect("clicked", al_guardar)
+        cancelar.connect("clicked", lambda *_: pop.popdown())
+        texto.connect("key-press-event", tecla)
+        pop.connect("closed", lambda *_: GLib.idle_add(pop.destroy))
+        caja.show_all()
+        pop.popup()
+        texto.grab_focus()
+        self.popover = pop
+        return False
+
+    def refrescar_comentarios(self):
+        for fila in self.lista_comentarios.get_children():
+            fila.destroy()
+        n = len(self.p.comentarios)
+        self.p.actualizar_titulo_cambios()
+        if not n:
+            self.zona.hide()
+            return
+        self.lbl_comentarios.set_markup(f"<b>{plural(n, 'comentario')}</b> para Claude")
+        for c in self.p.comentarios:
+            fila = Gtk.ListBoxRow()
+            fila.comentario = c
+            caja = Gtk.Box(spacing=8, margin_start=10, margin_end=6, margin_top=2, margin_bottom=2)
+            ref = Gtk.Label(xalign=0)
+            ref.set_markup(f"<tt>{GLib.markup_escape_text(referencia(c))}</tt>")
+            texto = Gtk.Label(label="→ " + c["texto"].replace("\n", " "), xalign=0)
+            texto.set_ellipsize(Pango.EllipsizeMode.END)
+            borrar = Gtk.Button.new_from_icon_name("window-close-symbolic", Gtk.IconSize.MENU)
+            borrar.set_relief(Gtk.ReliefStyle.NONE)
+            borrar.set_tooltip_text("Borrar este comentario")
+            borrar.connect("clicked", lambda _b, c=c: self._borrar(c))
+            caja.pack_start(ref, False, False, 0)
+            caja.pack_start(texto, True, True, 0)
+            caja.pack_end(borrar, False, False, 0)
+            fila.add(caja)
+            self.lista_comentarios.add(fila)
+        self.zona.set_no_show_all(False)
+        self.zona.show_all()
+
+    def _borrar(self, c):
+        if c in self.p.comentarios:
+            self.p.comentarios.remove(c)
+        self.refrescar_comentarios()
+        self.marcar_comentadas()
+        self.app.sesion_cambiada()
+
+    def _descartar(self):
+        if self.p.comentarios and self.app.confirmar(f"¿Descartar {plural(len(self.p.comentarios), 'comentario')}?",
+                                                     "No se le envían a Claude.", "Descartar"):
+            self.p.comentarios.clear()
+            self.refrescar_comentarios()
+            self.marcar_comentadas()
+            self.app.sesion_cambiada()
+
+    def ir_a(self, c):
+        for fila in self.lista.get_children():
+            if fila.archivo["ruta"] == c["archivo"]:
+                self.lista.select_row(fila)
+                break
+        for i, e in enumerate(self.lineas):
+            if e and e[0] == c["archivo"] and ((e[2] is not None and e[2] in c["nuevos"]) or
+                                               (e[2] is None and e[1] in c["viejos"])):
+                it = self.vista.get_buffer().get_iter_at_line(i)
+                self.vista.get_buffer().place_cursor(it)
+                self.vista.scroll_to_iter(it, 0.1, True, 0, 0.3)
+                self.vista.grab_focus()
+                break
+
+    def enviar(self):
+        """Pega los comentarios en el Claude del proyecto y los envía."""
+        if not self.p.comentarios:
+            return
+        if not self.p.abierto:
+            self.p.abrir()
+        mensaje = mensaje_revision(self.p.comentarios)
+        claudes = [x for x in self.p.paneles if x.tipo == "claude"]
+        orden = ([self.p.ultimo_foco] if self.p.ultimo_foco in claudes else []) + claudes
+        panel = next((x for x in orden if x.claude_vivo()), None)
+        if panel and panel.estado == "atencion":
+            return self.app.aviso("Claude está esperando que le des un permiso",
+                                  "Respóndele primero en su terminal y vuelve a enviar los comentarios.")
+        self.p.mostrar_vista("terminales")
+        if panel:
+            panel.term.paste_text(mensaje)
+            GLib.timeout_add(500, lambda: panel.term.feed_child(b"\r") and False)
+            GLib.idle_add(panel.enfocar)
+        else:
+            # No hay ningún Claude corriendo: abre uno que retome la conversación del proyecto (si había) con este mensaje.
+            anterior = next((x for x in orden if x.sesion_claude), None)
+            extra = {"claude_session": anterior.sesion_claude, "transcript": anterior.transcript} if anterior else {}
+            self.p.agregar_panel("claude", inicial=mensaje, **extra)
+        self.p.comentarios.clear()
+        self.refrescar_comentarios()
+        self.marcar_comentadas()
+        self.app.sesion_cambiada()
+
+
+# ---------------------------------------------------------------------------
+# Un proyecto = una carpeta + sus paneles. Una tarea es un proyecto con `padre`:
+# vive en su propio git worktree, en su propia rama.
+# ---------------------------------------------------------------------------
+
+class Proyecto:
+    def __init__(self, app, datos, padre=None):
+        self.app = app
+        self.padre = padre
+        self.nombre = datos["nombre"]
+        self.ruta = datos["ruta"]
+        self.plantilla = datos.get("paneles") or (["claude", ""] if padre else ["claude"])
+        self.rama = datos.get("rama")
+        self.base = datos.get("base")
+        self.worktree = datos.get("worktree") or self.ruta
+        self.clave = f"{padre.nombre}/{self.nombre}" if padre else self.nombre
+        self.git_top = None if padre or not os.path.isdir(self.ruta) else git_ok(self.ruta, "rev-parse", "--show-toplevel")
+        self.tareas = []
+        self.paneles = []
+        self.guardados = []      # paneles de la última sesión, para cuando se reabra
+        self.abierto = False
+        self.actividad = False   # hubo salida mientras no lo mirabas
+        self.no_visto = False    # Claude terminó y no lo viste
+        self.ultimo_foco = None
+        self.resumen_git = ""
+        self.commits = 0
+        self._git_en_curso = False
+        self.comentarios = []    # comentarios de revisión pendientes de enviar a Claude
+        self.revisor = None
+        self.selector_rama = None
+        self.raiz = None         # árbol de divisiones con los paneles abiertos
+        self.disposicion_guardada = None
+        self.zoom = None         # panel maximizado (Ctrl+Shift+X)
+        self.color = datos.get("color")
+        self._crear_widgets()
+
+    def a_json(self):
+        datos = {"nombre": self.nombre, "ruta": self.ruta, "paneles": self.plantilla}
+        if self.color:
+            datos["color"] = self.color
+        if self.padre:
+            datos.update(rama=self.rama, base=self.base, worktree=self.worktree)
+        elif self.tareas:
+            datos["tareas"] = [t.a_json() for t in self.tareas]
+        return datos
+
+    def _crear_widgets(self):
+        # Fila de la barra lateral
+        self.fila = Gtk.ListBoxRow()
+        self.fila.proyecto = self
+        self.fila.get_style_context().add_class("fila-tarea" if self.padre else "fila-proyecto")
+        self.fila.get_style_context().add_class("fila-proyecto")
+        caja = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        arriba = Gtk.Box(spacing=6)
+        self.lbl_nombre = Gtk.Label(xalign=0)
+        nombre = GLib.markup_escape_text(self.nombre)
+        self.lbl_nombre.set_markup(f"↳ {nombre}" if self.padre else f"<b>{nombre}</b>")
+        self.lbl_nombre.get_style_context().add_class("nombre")
+        self.lbl_nombre.set_ellipsize(Pango.EllipsizeMode.END)
+        self.spinner = Gtk.Spinner()
+        self.punto = Gtk.Button(relief=Gtk.ReliefStyle.NONE, tooltip_text="Elegir un color para identificarlo",
+                                valign=Gtk.Align.CENTER, can_focus=False)
+        self.punto.get_style_context().add_class("punto-color")
+        self.punto.add(Gtk.Label())
+        self.punto.connect("clicked", lambda b: self.elegir_color(b))
+        arriba.pack_start(self.punto, False, False, 0)
+        arriba.pack_start(self.lbl_nombre, True, True, 0)
+        arriba.pack_end(self.spinner, False, False, 0)
+        self.lbl_ruta = Gtk.Label(label=f"rama {self.rama}" if self.padre else bonita(self.ruta), xalign=0)
+        self.lbl_ruta.get_style_context().add_class("ruta")
+        self.lbl_ruta.set_ellipsize(Pango.EllipsizeMode.END if self.padre else Pango.EllipsizeMode.START)
+        self.lbl_estado = Gtk.Label(xalign=0)
+        self.lbl_estado.get_style_context().add_class("estado")
+        self.lbl_estado.set_no_show_all(True)
+        caja.pack_start(arriba, False, False, 0)
+        caja.pack_start(self.lbl_ruta, False, False, 0)
+        caja.pack_start(self.lbl_estado, False, False, 0)
+        self.fila.add(caja)
+        self.menu_fila = None
+        self.fila.connect("button-press-event", self._click_fila)
+        # Se puede arrastrar para cambiar el orden
+        self.fila.drag_source_set(Gdk.ModifierType.BUTTON1_MASK, [OBJETIVO_ARRASTRE], Gdk.DragAction.MOVE)
+        self.fila.connect("drag-begin", self._al_empezar_arrastre)
+        self.fila.connect("drag-data-get", lambda _f, _c, datos, _i, _t: datos.set(datos.get_target(), 8, self.clave.encode()))
+
+        # Página
+        self.pagina = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        barra = self.barra = Gtk.Box(spacing=6)
+        barra.get_style_context().add_class("barra-proyecto")
+        barra.pack_start(self._boton_dividible("Claude", "list-add-symbolic", "Nuevo panel con Claude Code", "claude"), False, False, 0)
+        barra.pack_start(self._boton_dividible("Terminal", "utilities-terminal-symbolic", "Nueva terminal (Ctrl+Shift+T)", ""),
+                         False, False, 0)
+        barra.pack_start(self._boton_comando(), False, False, 0)
+
+        if self.padre:
+            self.lbl_info = Gtk.Label(xalign=0, margin_start=10)
+            self.lbl_info.get_style_context().add_class("info-git")
+            self.lbl_info.set_ellipsize(Pango.EllipsizeMode.END)
+            self.lbl_info.set_text(f"rama {self.rama} ← {self.base}")
+            barra.pack_start(self.lbl_info, True, True, 0)
+            borrar = self._boton("Borrar tarea", "user-trash-symbolic",
+                                 "Borra la carpeta de la tarea (y si quieres, su rama)", lambda *_: self.app.borrar_tarea(self))
+            fusionar = self._boton(f"Fusionar en {self.base}", "object-select-symbolic",
+                                   f"Hace merge de la rama {self.rama} en {self.base}, en la carpeta principal", lambda *_: self.fusionar())
+            fusionar.get_style_context().add_class("suggested-action")
+            barra.pack_end(borrar, False, False, 0)
+            barra.pack_end(fusionar, False, False, 0)
+        else:
+            if self.git_top:
+                tarea = self._boton("Nueva tarea", "list-add-symbolic",
+                                    "Crea un git worktree con su propia rama, su Claude y su terminal",
+                                    lambda *_: self.app.dialogo_nueva_tarea(self))
+                tarea.get_style_context().add_class("suggested-action")
+                barra.pack_start(tarea, False, False, 12)
+            quitar = Gtk.Button.new_from_icon_name("user-trash-symbolic", Gtk.IconSize.BUTTON)
+            quitar.set_tooltip_text("Quitar el proyecto de la lista (la carpeta no se toca)")
+            quitar.connect("clicked", lambda *_: self.app.quitar_proyecto(self))
+            barra.pack_end(quitar, False, False, 0)
+
+        self.btn_cerrar = Gtk.Button(label="Cerrar", tooltip_text="Detiene sus procesos. Al reabrir vuelve todo como estaba.")
+        self.btn_cerrar.connect("clicked", lambda *_: self.cerrar(confirmar=True))
+        carpeta = Gtk.Button.new_from_icon_name("folder-open-symbolic", Gtk.IconSize.BUTTON)
+        carpeta.set_tooltip_text("Abrir la carpeta")
+        carpeta.connect("clicked", lambda *_: Gtk.show_uri_on_window(self.app.win, Path(self.ruta).as_uri(), Gtk.get_current_event_time()))
+        barra.pack_end(self.btn_cerrar, False, False, 0)
+        barra.pack_end(carpeta, False, False, 0)
+
+        self.contenido = Gtk.Stack()
+        self.area = Gtk.Box()
+        cerrado = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, valign=Gtk.Align.CENTER, halign=Gtk.Align.CENTER)
+        msg = Gtk.Label(label="Cerrado.\nAl abrirlo vuelve todo como lo dejaste.", justify=Gtk.Justification.CENTER)
+        msg.get_style_context().add_class("vacio")
+        abrir = Gtk.Button(label="Abrir")
+        abrir.get_style_context().add_class("suggested-action")
+        abrir.connect("clicked", lambda *_: self.abrir())
+        cerrado.pack_start(msg, False, False, 0)
+        cerrado.pack_start(abrir, False, False, 0)
+        # Dentro de "abierto": las terminales o la vista de cambios (git diff con comentarios)
+        self.vistas = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE, transition_duration=100)
+        self.vistas.add_titled(self.area, "terminales", "Terminales")
+        self.caja_cambios = Gtk.Box()
+        if self.padre or self.git_top:
+            self.vistas.add_titled(self.caja_cambios, "cambios", "Cambios")
+            selector = Gtk.StackSwitcher(stack=self.vistas, tooltip_text="Ctrl+Shift+D para alternar")
+            barra.pack_start(selector, False, False, 0)
+            barra.reorder_child(selector, 0)
+            separador = Gtk.Separator(orientation=Gtk.Orientation.VERTICAL)
+            barra.pack_start(separador, False, False, 2)
+            barra.reorder_child(separador, 1)
+            # La rama, siempre a la vista, con su menú para cambiar
+            self.selector_rama = SelectorRamas(self)
+            barra.pack_start(self.selector_rama.boton, False, False, 0)
+            barra.reorder_child(self.selector_rama.boton, 2)
+            separador2 = Gtk.Separator(orientation=Gtk.Orientation.VERTICAL)
+            barra.pack_start(separador2, False, False, 2)
+            barra.reorder_child(separador2, 3)
+        self.vistas.connect("notify::visible-child-name", self._al_cambiar_vista)
+        self.contenido.add_named(self.vistas, "abierto")
+        self.contenido.add_named(cerrado, "cerrado")
+        # La barra puede recortarse si la ventana es angosta, en vez de obligar a achicar la lista de proyectos.
+        recorte = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.EXTERNAL, vscrollbar_policy=Gtk.PolicyType.NEVER,
+                                     propagate_natural_height=True)
+        recorte.add(barra)
+        self.pagina.pack_start(recorte, False, False, 0)
+        self.pagina.pack_start(self.contenido, True, True, 0)
+
+    def mostrar_vista(self, nombre):
+        if self.vistas.get_child_by_name(nombre) and self.vistas.get_visible_child_name() != nombre:
+            self.vistas.set_visible_child_name(nombre)
+
+    def _al_cambiar_vista(self, *_):
+        if self.vistas.get_visible_child_name() == "cambios":
+            if not self.revisor:
+                self.revisor = Revisor(self)
+                self.caja_cambios.pack_start(self.revisor.caja, True, True, 0)
+            self.revisor.actualizar()
+            GLib.idle_add(self.revisor.vista.grab_focus)
+        else:
+            GLib.idle_add(self.enfocar)
+        self.app.sesion_cambiada()
+
+    def actualizar_titulo_cambios(self):
+        if self.vistas.get_child_by_name("cambios"):
+            n = len(self.comentarios)
+            self.vistas.child_set_property(self.caja_cambios, "title", f"Cambios ({n})" if n else "Cambios")
+
+    @staticmethod
+    def _boton(texto, icono, tip, fn):
+        b = Gtk.Button(label=texto, image=Gtk.Image.new_from_icon_name(icono, Gtk.IconSize.BUTTON),
+                       always_show_image=True, tooltip_text=tip)
+        b.connect("clicked", fn)
+        return b
+
+    def _boton_dividible(self, texto, icono, tip, cmd):
+        """Botón que agrega un panel al lado del que tienes activo, con una flecha para elegir al lado o abajo."""
+        caja = Gtk.Box()
+        caja.get_style_context().add_class("linked")
+        principal = self._boton(texto, icono, tip + " — sale al lado", lambda *_: self.agregar_panel(cmd, "h"))
+        menu = Gtk.Menu()
+        for etiqueta, orientacion in ((f"{texto} al lado   →   (división vertical)", "h"),
+                                      (f"{texto} abajo   ↓   (división horizontal)", "v")):
+            item = Gtk.MenuItem(label=etiqueta)
+            item.connect("activate", lambda _i, o=orientacion: self.agregar_panel(cmd, o))
+            menu.append(item)
+        menu.show_all()
+        flecha = Gtk.MenuButton(popup=menu, tooltip_text="Elegir si sale al lado o abajo")
+        caja.pack_start(principal, False, False, 0)
+        caja.pack_start(flecha, False, False, 0)
+        return caja
+
+    def _boton_comando(self):
+        boton = Gtk.MenuButton(label="Comando…", tooltip_text="Panel que ejecuta un comando (ej: npm run dev)")
+        pop = Gtk.Popover()
+        caja = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, margin=8)
+        fila = Gtk.Box(spacing=6)
+        entrada = Gtk.Entry(placeholder_text="npm run dev", width_chars=28)
+        ok = Gtk.Button(label="Agregar")
+        lado = Gtk.RadioButton(label="Al lado →")
+        abajo = Gtk.RadioButton(label="Abajo ↓", group=lado)
+        opciones = Gtk.Box(spacing=12)
+        opciones.pack_start(lado, False, False, 0)
+        opciones.pack_start(abajo, False, False, 0)
+
+        def agregar(*_):
+            cmd = entrada.get_text().strip()
+            if cmd:
+                pop.popdown()
+                entrada.set_text("")
+                self.agregar_panel(cmd, "v" if abajo.get_active() else "h")
+
+        entrada.connect("activate", agregar)
+        ok.connect("clicked", agregar)
+        fila.pack_start(entrada, True, True, 0)
+        fila.pack_start(ok, False, False, 0)
+        caja.pack_start(fila, False, False, 0)
+        caja.pack_start(opciones, False, False, 0)
+        caja.show_all()
+        pop.add(caja)
+        boton.set_popover(pop)
+        return boton
+
+    # --- color para identificarlo ---
+    def color_efectivo(self):
+        return self.color or (self.padre.color if self.padre else None)
+
+    def aplicar_color(self):
+        c = self.color_efectivo()
+        pintar(self.fila, f"* {{ border-left: 5px solid {c}; }}" if c else None)
+        pintar(self.barra, f"* {{ border-top: 3px solid {c}; }}" if c else None)
+        etiqueta = self.punto.get_child()
+        if c:
+            etiqueta.set_markup(f"<span foreground='{c}'>●</span>")
+        else:
+            etiqueta.set_markup("<span alpha='35%'>○</span>")
+        for p in self.paneles:
+            p.pintar_cabecera(c)
+
+    def poner_color(self, color):
+        self.color = color
+        for x in [self, *self.tareas]:
+            x.aplicar_color()
+        self.app._guardar_proyectos()
+
+    def elegir_color(self, junto_a):
+        pop = Gtk.Popover(relative_to=junto_a, position=Gtk.PositionType.RIGHT)
+        caja = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, margin=10)
+        titulo = Gtk.Label(xalign=0)
+        titulo.set_markup(f"<b>Color de {GLib.markup_escape_text(self.nombre)}</b>")
+        grilla = Gtk.Grid(row_spacing=6, column_spacing=6)
+        actual = self.color_efectivo()
+        for i, (nombre, hexa) in enumerate(COLORES_PROYECTO):
+            b = Gtk.Button(tooltip_text=nombre)
+            borde = "#ffffff" if hexa == actual else "transparent"
+            pintar(b, f"* {{ background: {hexa}; background-image: none; min-width: 26px; min-height: 26px; "
+                      f"border-radius: 14px; padding: 0; border: 2px solid {borde}; box-shadow: none; }}")
+            b.connect("clicked", lambda _b, h=hexa: (pop.popdown(), self.poner_color(h)))
+            grilla.attach(b, i % 5, i // 5, 1, 1)
+        botones = Gtk.Box(spacing=6)
+        ninguno = Gtk.Button(label="Igual que el proyecto" if self.padre else "Sin color")
+        ninguno.connect("clicked", lambda *_: (pop.popdown(), self.poner_color(None)))
+        otro = Gtk.Button(label="Otro…")
+        otro.connect("clicked", lambda *_: (pop.popdown(), self._color_personalizado()))
+        botones.pack_start(ninguno, True, True, 0)
+        botones.pack_start(otro, True, True, 0)
+        caja.pack_start(titulo, False, False, 0)
+        caja.pack_start(grilla, False, False, 0)
+        caja.pack_start(botones, False, False, 0)
+        pop.add(caja)
+        pop.connect("closed", lambda *_: GLib.idle_add(pop.destroy))
+        caja.show_all()
+        pop.popup()
+        self.popover_color = pop
+
+    def _color_personalizado(self):
+        d = Gtk.ColorChooserDialog(title=f"Color de {self.nombre}", transient_for=self.app.win, use_alpha=False)
+        if self.color_efectivo():
+            d.set_rgba(self.app.color(self.color_efectivo()))
+        if d.run() == Gtk.ResponseType.OK:
+            c = d.get_rgba()
+            self.poner_color("#{:02x}{:02x}{:02x}".format(int(c.red * 255), int(c.green * 255), int(c.blue * 255)))
+        d.destroy()
+
+    def _click_fila(self, fila, ev):
+        if ev.button != 3:
+            return False
+        menu = Gtk.Menu()
+        hermanos = self.padre.tareas if self.padre else self.app.proyectos
+        posicion = hermanos.index(self) if self in hermanos else 0
+        opciones = [("Color…", lambda *_: GLib.idle_add(lambda: self.elegir_color(self.punto) and False), True),
+                    ("Subir   (Ctrl+Shift+RePág)", lambda *_: self.app.mover(self, -1), posicion > 0),
+                    ("Bajar   (Ctrl+Shift+AvPág)", lambda *_: self.app.mover(self, 1), posicion < len(hermanos) - 1),
+                    ("Abrir", lambda *_: self.abrir(), not self.abierto),
+                    ("Cerrar", lambda *_: self.cerrar(confirmar=True), self.abierto)]
+        if self.padre:
+            opciones += [(f"Fusionar en {self.base}…", lambda *_: self.fusionar(), True),
+                         ("Borrar tarea…", lambda *_: self.app.borrar_tarea(self), True)]
+        else:
+            if self.git_top:
+                opciones.append(("Nueva tarea…", lambda *_: self.app.dialogo_nueva_tarea(self), True))
+            opciones.append(("Quitar de la lista…", lambda *_: self.app.quitar_proyecto(self), True))
+        for texto, fn, activo in opciones:
+            item = Gtk.MenuItem(label=texto)
+            item.set_sensitive(activo)
+            item.connect("activate", fn)
+            menu.append(item)
+        menu.show_all()
+        menu.attach_to_widget(fila, None)
+        menu.popup_at_pointer(ev)
+        self.menu_fila = menu
+        return True
+
+    def _al_empezar_arrastre(self, fila, contexto):
+        """Mientras arrastras, se ve la fila debajo del puntero."""
+        try:
+            a = fila.get_allocation()
+            superficie = cairo.ImageSurface(cairo.FORMAT_ARGB32, max(1, a.width), max(1, a.height))
+            fila.draw(cairo.Context(superficie))
+            _, x, y, _ = fila.get_window().get_device_position(contexto.get_device())
+            superficie.set_device_offset(-max(0, min(a.width, x - a.x)), -max(0, min(a.height, y - a.y)))
+            Gtk.drag_set_icon_surface(contexto, superficie)
+        except Exception:
+            pass   # sin dibujo propio: GTK usa el ícono de arrastre por defecto
+
+    # --- abrir / cerrar ---
+    def abrir(self, paneles=None):
+        if self.abierto:
+            return
+        disposicion = None
+        if paneles is None:
+            if self.guardados:
+                paneles, disposicion = self.guardados, self.disposicion_guardada
+            else:
+                paneles = self._desde_plantilla()
+        creados = [Panel(self, d) for d in paneles] or [Panel(self, {"cmd": ""})]
+        por_id = {p.id: p for p in creados}
+        raiz = deserializar(disposicion, por_id) if disposicion else None
+        if raiz is None:
+            raiz = en_fila(creados)
+        elif por_id:   # paneles que no estaban en el árbol guardado: van a la derecha
+            raiz = Division("h", raiz, en_fila(list(por_id.values())), 0.66)
+        self.raiz = raiz
+        self.paneles = hojas(raiz)
+        self.zoom = None
+        self.abierto = True
+        self.reconstruir()
+        self.contenido.set_visible_child_name("abierto")
+        for p in self.paneles:
+            self.app.encolar_arranque(p)
+        self.refrescar_fila()
+        self.app.sesion_cambiada()
+        if self.app.seleccionado() is self:
+            GLib.idle_add(self.enfocar)
+
+    def _desde_plantilla(self):
+        datos, primero = [], not self.padre
+        for cmd in self.plantilla:
+            d = {"cmd": cmd}
+            if tipo_de(cmd) == "claude" and primero:
+                d["continuar"] = True
+                primero = False
+            datos.append(d)
+        return datos
+
+    def cerrar(self, confirmar=False):
+        if not self.abierto:
+            return True
+        if confirmar and any(p.estado == "trabajando" for p in self.paneles):
+            if not self.app.confirmar(f"Claude está trabajando en «{self.clave}».",
+                                      "Si lo cierras se corta lo que está haciendo.", "Cerrar igual"):
+                return False
+        for p in self.paneles:
+            p.guardar_pantalla(forzar=True)
+        self.guardados = [p.a_dict() for p in self.paneles]
+        self.disposicion_guardada = serializar(self.raiz)
+        for p in self.paneles:
+            p.destruir()
+        self.paneles = []
+        self.raiz = self.zoom = None
+        self.abierto = False
+        self.actividad = self.no_visto = False
+        self.contenido.set_visible_child_name("cerrado")
+        self.refrescar_fila()
+        self.app.sesion_cambiada()
+        return True
+
+    def olvidar_archivos(self):
+        """Borra la pantalla guardada y los eventos de sus paneles."""
+        for datos in self.guardados + [p.a_dict() for p in self.paneles]:
+            for archivo in (SCROLL / f"{datos.get('id')}.txt", EVENTOS / f"{datos.get('id')}.json"):
+                archivo.unlink(missing_ok=True)
+
+    def agregar_panel(self, cmd, orientacion="h", junto_a=None, **extra):
+        """Agrega un panel dividiendo el que tienes activo: "h" = al lado, "v" = abajo."""
+        if not self.abierto:
+            self.abrir()
+            if cmd == "claude" and not extra and any(p.tipo == "claude" for p in self.paneles):
+                return
+        self.mostrar_vista("terminales")
+        if junto_a not in self.paneles:
+            junto_a = self.ultimo_foco if self.ultimo_foco in self.paneles else (self.paneles[-1] if self.paneles else None)
+        # Una terminal nueva arranca en la carpeta donde estabas; Claude y los comandos, en la del proyecto.
+        cwd = junto_a.cwd_actual() if junto_a and tipo_de(cmd) == "terminal" else self.ruta
+        p = Panel(self, {"cmd": cmd, "cwd": cwd, **extra})
+        if junto_a is None or self.raiz is None:
+            self.raiz = p
+        else:
+            self.raiz = reemplazar(self.raiz, junto_a, Division(orientacion, junto_a, p))
+        self.paneles = hojas(self.raiz)
+        self.zoom = None
+        self.reconstruir()
+        p.arrancar()
+        GLib.idle_add(p.enfocar)
+        self.app.sesion_cambiada()
+        return p
+
+    def dividir(self, panel, orientacion, cmd=""):
+        return self.agregar_panel(cmd, orientacion, junto_a=panel)
+
+    def cerrar_panel(self, panel):
+        if panel not in self.paneles:
+            return
+        if panel.estado == "trabajando" and not self.app.confirmar(
+                "Claude está trabajando en este panel.", "Si lo cierras se corta lo que está haciendo.", "Cerrar igual"):
+            return
+        self.raiz = quitar_hoja(self.raiz, panel)
+        self.paneles = hojas(self.raiz)
+        if self.zoom is panel:
+            self.zoom = None
+        panel.destruir()
+        for archivo in (SCROLL / f"{panel.id}.txt", EVENTOS / f"{panel.id}.json"):
+            archivo.unlink(missing_ok=True)
+        if not self.paneles:
+            self.guardados = []
+            self.disposicion_guardada = None
+            self.abierto = False
+            self.contenido.set_visible_child_name("cerrado")
+        else:
+            self.reconstruir()
+            if self.ultimo_foco is panel:
+                self.ultimo_foco = self.paneles[-1]
+            GLib.idle_add(self.enfocar)
+        self.refrescar_fila()
+        self.app.sesion_cambiada()
+
+    def alternar_zoom(self, panel=None):
+        """Muestra solo un panel (o vuelve a mostrar todos). Los demás siguen corriendo."""
+        panel = panel or (self.ultimo_foco if self.ultimo_foco in self.paneles else None)
+        if not panel or len(self.paneles) < 2:
+            return
+        anterior = self.zoom
+        self.zoom = None if self.zoom is panel else panel
+        self.reconstruir()
+        for p in {anterior, self.zoom} - {None}:
+            p.actualizar_cabecera()
+        GLib.idle_add(panel.enfocar)
+
+    def mover_foco(self, direccion):
+        """Alt+flechas: pasa al panel que está a la izquierda, derecha, arriba o abajo."""
+        actual = self.ultimo_foco if self.ultimo_foco in self.paneles else None
+        if not actual or self.zoom:
+            return
+
+        def rect(p):
+            a = p.caja.get_allocation()
+            x, y = p.caja.translate_coordinates(self.area, 0, 0) or (a.x, a.y)
+            return x, y, a.width, a.height
+
+        ax, ay, aw, ah = rect(actual)
+        mejor, puntaje = None, None
+        for p in self.paneles:
+            if p is actual:
+                continue
+            x, y, w, h = rect(p)
+            if direccion == "derecha" and x >= ax + aw - 8:
+                clave = (x - (ax + aw), abs((y + h / 2) - (ay + ah / 2)))
+            elif direccion == "izquierda" and x + w <= ax + 8:
+                clave = (ax - (x + w), abs((y + h / 2) - (ay + ah / 2)))
+            elif direccion == "abajo" and y >= ay + ah - 8:
+                clave = (y - (ay + ah), abs((x + w / 2) - (ax + aw / 2)))
+            elif direccion == "arriba" and y + h <= ay + 8:
+                clave = (ay - (y + h), abs((x + w / 2) - (ax + aw / 2)))
+            else:
+                continue
+            if puntaje is None or clave < puntaje:
+                mejor, puntaje = p, clave
+        if mejor:
+            mejor.enfocar()
+
+    def reconstruir(self):
+        """Arma los paneles según el árbol de divisiones (que puedes arrastrar)."""
+        for p in self.paneles:
+            padre = p.caja.get_parent()
+            if padre:
+                padre.remove(p.caja)
+        for hijo in self.area.get_children():
+            self.area.remove(hijo)
+            hijo.destroy()
+        if self.paneles:
+            raiz = self.zoom.caja if self.zoom in self.paneles else self._widget(self.raiz)
+            self.area.pack_start(raiz, True, True, 0)
+            raiz.show_all()
+
+    def _widget(self, nodo):
+        if not isinstance(nodo, Division):
+            return nodo.caja
+        horizontal = nodo.orientacion == "h"
+        division = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL if horizontal else Gtk.Orientation.VERTICAL,
+                             wide_handle=True)
+        division.pack1(self._widget(nodo.a), True, False)
+        division.pack2(self._widget(nodo.b), True, False)
+        nodo.lista = False
+
+        def tamano(widget):
+            a = widget.get_allocation()
+            return a.width if horizontal else a.height
+
+        def aplicar(widget):
+            widget.set_position(int(tamano(widget) * nodo.ratio))
+            nodo.lista = True
+            return False
+
+        def al_asignar(widget, _alloc):
+            if tamano(widget) > 1:
+                widget.disconnect(manejador)
+                GLib.idle_add(aplicar, widget)
+
+        def al_mover(widget, _prop):
+            # Guarda dónde dejaste la división (como proporción, así sirve aunque cambie el tamaño de la ventana).
+            if nodo.lista and tamano(widget) > 1:
+                nodo.ratio = min(0.95, max(0.05, widget.get_position() / tamano(widget)))
+                self.app.sesion_cambiada()
+
+        manejador = division.connect("size-allocate", al_asignar)
+        division.connect("notify::position", al_mover)
+        return division
+
+    def enfocar(self):
+        destino = self.ultimo_foco if self.ultimo_foco in self.paneles else (self.paneles[0] if self.paneles else None)
+        if destino:
+            destino.enfocar()
+        return False
+
+    # --- git (solo tareas) ---
+    def actualizar_git(self):
+        """Pide a git, sin bloquear la ventana, cuánto cambió la tarea respecto de su rama base."""
+        if not self.padre or self._git_en_curso:
+            return
+        if not os.path.isdir(self.worktree):
+            return self._poner_resumen("⚠ la carpeta de la tarea no existe")
+        script = ('echo "C=$(git rev-list --count "$1"..HEAD 2>/dev/null)"; '
+                  'echo "D=$(git diff --shortstat "$(git merge-base "$1" HEAD 2>/dev/null)" 2>/dev/null)"; '
+                  'echo "S=$(git status --porcelain 2>/dev/null | wc -l)"')
+        try:
+            lanzador = Gio.SubprocessLauncher.new(Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_SILENCE)
+            lanzador.set_cwd(self.worktree)
+            proc = lanzador.spawnv(["sh", "-c", script, "_", self.base])
+        except GLib.Error:
+            return
+        self._git_en_curso = True
+        proc.communicate_utf8_async(None, None, self._git_listo)
+
+    def _git_listo(self, proc, resultado, *_):
+        self._git_en_curso = False
+        try:
+            _, salida, _ = proc.communicate_utf8_finish(resultado)
+        except GLib.Error:
+            return
+        datos = dict(l.split("=", 1) for l in (salida or "").splitlines() if "=" in l)
+
+        def numero(texto):
+            try:
+                return int(texto.strip())
+            except ValueError:
+                return 0
+
+        self.commits = numero(datos.get("C", ""))
+        sucios = numero(datos.get("S", ""))
+        mas = re.search(r"(\d+) insertion", datos.get("D", ""))
+        menos = re.search(r"(\d+) deletion", datos.get("D", ""))
+        partes = []
+        if mas or menos:
+            partes.append(f"+{mas.group(1) if mas else 0} −{menos.group(1) if menos else 0}")
+        if self.commits:
+            partes.append(plural(self.commits, "commit"))
+        if sucios:
+            partes.append(f"{sucios} sin commitear")
+        self._poner_resumen(" · ".join(partes) or "sin cambios")
+
+    def _poner_resumen(self, texto):
+        self.resumen_git = texto
+        self.lbl_ruta.set_text(texto)
+        self.lbl_info.set_text(f"rama {self.rama} ← {self.base}   ·   {texto}")
+
+    def fusionar(self):
+        """Merge de la rama de la tarea en su base, dentro de la carpeta principal del proyecto."""
+        app, top = self.app, self.padre.git_top
+        try:
+            if os.path.isdir(self.worktree) and git(self.worktree, "status", "--porcelain"):
+                return app.aviso("La tarea tiene cambios sin commitear",
+                                 "Commitéalos primero (o pídeselo a Claude) y vuelve a intentar.")
+            n = int(git(top, "rev-list", "--count", f"{self.base}..{self.rama}") or 0)
+            if not n:
+                return app.aviso("No hay nada para fusionar", f"La rama {self.rama} no tiene commits que no estén en {self.base}.")
+            actual = git(top, "rev-parse", "--abbrev-ref", "HEAD")
+            if actual != self.base:
+                return app.aviso(f"En «{self.padre.nombre}» está activa la rama «{actual}»",
+                                 f"Para fusionar, la carpeta principal tiene que estar en «{self.base}».")
+            if git(top, "status", "--porcelain", "--untracked-files=no"):
+                return app.aviso(f"«{self.padre.nombre}» tiene cambios sin commitear",
+                                 "Commitéalos o guárdalos (git stash) en la carpeta principal y vuelve a intentar.")
+        except (ErrorGit, ValueError) as e:
+            return app.aviso("No se pudo revisar la tarea", str(e))
+        if not app.confirmar(f"¿Fusionar {plural(n, 'commit')} de «{self.rama}» en «{self.base}»?",
+                             f"Se hace un merge en {bonita(top)}.", "Fusionar", destructivo=False):
+            return
+        try:
+            git(top, "merge", "--no-ff", "-m", f"Fusionar tarea {self.rama}", self.rama)
+        except ErrorGit as e:
+            conflictos = git_ok(top, "diff", "--name-only", "--diff-filter=U") or ""
+            git_ok(top, "merge", "--abort")
+            if conflictos:
+                return app.aviso("Hay conflictos: no se fusionó nada",
+                                 f"Archivos en conflicto:\n{conflictos}\n\nPídele a Claude en la tarea que traiga "
+                                 f"«{self.base}» (git merge {self.base}) y resuelva los conflictos. Después vuelve a fusionar.")
+            return app.aviso("No se pudo fusionar", str(e))
+        self.actualizar_git()
+        if app.confirmar(f"Listo: «{self.rama}» ya está en «{self.base}»",
+                         "¿Borrar la tarea ahora? Se borran su carpeta y su rama.", "Borrar tarea"):
+            app.borrar_tarea(self, preguntar=False, borrar_rama=True)
+
+    # --- cambiar de rama ---
+    def cambiar_rama(self, rama, remota=False, nueva=False):
+        """Cambia la carpeta del proyecto a otra rama. Si hay cambios sin commitear, pregunta qué hacer con ellos."""
+        if self.padre:
+            return self.app.aviso("Las tareas no cambian de rama", "Cada tarea trabaja siempre en su rama. Crea otra tarea.")
+        raiz = self.raiz_repo()
+        if nueva:
+            destino, argv = rama, ["git", "switch", "-c", rama]
+        elif remota:
+            destino = rama.split("/", 1)[1] if "/" in rama else rama
+            existe = git_ok(raiz, "rev-parse", "--verify", "--quiet", f"refs/heads/{destino}") is not None
+            argv = ["git", "switch", destino] if existe else ["git", "switch", "-c", destino, "--track", rama]
+        else:
+            destino, argv = rama, ["git", "switch", rama]
+        cambios = (git_ok(raiz, "status", "--porcelain") or "").splitlines()
+        trabajando = any(x.estado == "trabajando" for x in self.paneles)
+        ojo = "\n\n⚠ Claude está trabajando en este proyecto: va a ver los archivos de la otra rama." if trabajando else ""
+        guardar_aparte = False
+        if cambios and not nueva:
+            d = Gtk.MessageDialog(transient_for=self.app.win, modal=True, message_type=Gtk.MessageType.QUESTION,
+                                  buttons=Gtk.ButtonsType.NONE, text=f"Tienes {plural(len(cambios), 'archivo')} con cambios sin commitear")
+            d.format_secondary_text(f"¿Qué hago con ellos al cambiar a «{destino}»?\n\n"
+                                    f"• Llevarlos: siguen en tu carpeta, ahora sobre «{destino}» (si chocan con esa rama, git no cambia).\n"
+                                    f"• Guardarlos aparte: quedan en el stash y la carpeta queda limpia; los recuperas con git stash pop." + ojo)
+            d.add_button("Cancelar", Gtk.ResponseType.CANCEL)
+            d.add_button("Guardarlos aparte (stash)", 2)
+            d.add_button(f"Llevarlos a «{destino}»", 1).get_style_context().add_class("suggested-action")
+            respuesta = d.run()
+            d.destroy()
+            if respuesta not in (1, 2):
+                return
+            guardar_aparte = respuesta == 2
+        elif trabajando and not self.app.confirmar(f"¿Cambiar «{self.nombre}» a «{destino}»?", ojo.strip(), "Cambiar de rama",
+                                                   destructivo=False):
+            return
+
+        def fin(ok, salida):
+            if not ok:
+                extra = ""
+                if "overwritten" in salida or "sobrescrit" in salida:
+                    extra = "Tus cambios chocan con los de esa rama. Prueba de nuevo eligiendo «Guardarlos aparte (stash)»."
+                elif "already used by worktree" in salida or "already checked out" in salida or "ya está" in salida:
+                    extra = "Esa rama ya está abierta en otra carpeta (por ejemplo, una tarea)."
+                self.app.aviso_salida(f"No se pudo cambiar a «{destino}»", salida, extra=extra)
+            elif guardar_aparte:
+                self.app.aviso("Listo", f"Estás en «{destino}». Tus cambios quedaron guardados aparte (stash): "
+                                        "para recuperarlos, en una terminal: git stash pop")
+            self.app.rama_cambiada(self)
+
+        if guardar_aparte:
+            self.app.correr(raiz, ["git", "stash", "push", "-u", "-m", f"orquesta: antes de cambiar a {destino}"],
+                            lambda ok, s: self.app.correr(raiz, argv, fin) if ok else
+                            self.app.aviso_salida("No se pudieron guardar los cambios aparte", s))
+        else:
+            self.app.correr(raiz, argv, fin)
+
+    # --- sincronizar con el remoto (push / pull / fetch) ---
+    def raiz_repo(self):
+        return self.worktree if self.padre else self.git_top
+
+    def estado_remoto(self):
+        raiz = self.raiz_repo()
+        if not raiz or not os.path.isdir(raiz):
+            return None
+        rama = git_ok(raiz, "symbolic-ref", "--quiet", "--short", "HEAD")
+        upstream = git_ok(raiz, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}") if rama else None
+        atras = adelante = 0
+        if upstream:
+            cuentas = (git_ok(raiz, "rev-list", "--left-right", "--count", "@{upstream}...HEAD") or "").split()
+            if len(cuentas) == 2 and all(c.isdigit() for c in cuentas):
+                atras, adelante = int(cuentas[0]), int(cuentas[1])
+        return {"rama": rama, "upstream": upstream, "atras": atras, "adelante": adelante,
+                "remotos": (git_ok(raiz, "remote") or "").split()}
+
+    def git_fetch(self, al_terminar=None, silencioso=False):
+        extra = {}
+        if silencioso and "GIT_SSH_COMMAND" not in os.environ:
+            extra["GIT_SSH_COMMAND"] = "ssh -o BatchMode=yes"   # en segundo plano: nunca pedir claves
+
+        def fin(ok, salida):
+            if not ok and not silencioso:
+                self.app.aviso_salida("No se pudo consultar el remoto (fetch)", salida, self, "git fetch --all --prune")
+            if al_terminar:
+                al_terminar(ok)
+
+        self.app.correr(self.raiz_repo(), ["git", "fetch", "--all", "--prune"], fin, extra_env=extra)
+
+    def git_pull(self, al_terminar=None):
+        raiz = self.raiz_repo()
+        terminar = al_terminar or (lambda ok: None)
+        e = self.estado_remoto()
+        if not e or not e["upstream"]:
+            self.app.aviso("Esta rama no está publicada", "No hay una rama remota de donde traer cambios. Usa Publicar.")
+            return terminar(False)
+
+        def fin_merge(ok, salida):
+            if not ok:
+                conflictos = git_ok(raiz, "diff", "--name-only", "--diff-filter=U")
+                if conflictos:
+                    git_ok(raiz, "merge", "--abort")
+                    self.app.aviso("Hay conflictos: no se trajo nada",
+                                   f"Archivos en conflicto:\n{conflictos}\n\nTu carpeta quedó como estaba. "
+                                   "Pídele a Claude que haga el pull y resuelva los conflictos.")
+                else:
+                    self.app.aviso_salida("No se pudieron traer los cambios", salida, self, "git pull")
+            terminar(ok)
+
+        def tras_fetch(ok):
+            if not ok:
+                return terminar(False)
+            e2 = self.estado_remoto()
+            if not e2["atras"]:
+                self.app.aviso("Ya estás al día", f"No hay commits nuevos en {e2['upstream']}.")
+                return terminar(True)
+            if not e2["adelante"]:
+                return self.app.correr(raiz, ["git", "merge", "--ff-only", "@{upstream}"], fin_merge)
+            mios, suyos = e2["adelante"], e2["atras"]
+            if not self.app.confirmar(f"Tu rama y {e2['upstream']} se separaron",
+                                      f"Tienes {plural(mios, 'commit')} que {'no está' if mios == 1 else 'no están'} allá, "
+                                      f"y allá hay {suyos} {'commit nuevo' if suyos == 1 else 'commits nuevos'}. "
+                                      "¿Juntarlos con un merge?", "Hacer merge", destructivo=False):
+                return terminar(False)
+            self.app.correr(raiz, ["git", "merge", "--no-edit", "@{upstream}"], fin_merge)
+
+        self.git_fetch(tras_fetch)
+
+    def git_push(self, al_terminar=None):
+        raiz = self.raiz_repo()
+        terminar = al_terminar or (lambda ok: None)
+        e = self.estado_remoto()
+        if not e or not e["rama"]:
+            self.app.aviso("No estás en una rama", "Cámbiate a una rama para poder subir commits.")
+            return terminar(False)
+        if not e["remotos"]:
+            self.app.aviso("Este repositorio no tiene remoto", "Agrégalo con: git remote add origin <url>")
+            return terminar(False)
+        if e["upstream"]:
+            if not e["adelante"]:
+                self.app.aviso("No hay nada para subir", f"{e['upstream']} ya tiene todos tus commits.")
+                return terminar(True)
+            argv = ["git", "push"]
+        else:
+            remoto = "origin" if "origin" in e["remotos"] else e["remotos"][0]
+            argv = ["git", "push", "-u", remoto, e["rama"]]   # primera vez: publica la rama y la deja vinculada
+
+        def fin(ok, salida):
+            if not ok:
+                rechazado = "rejected" in salida or "rechazad" in salida or "fetch first" in salida
+                self.app.aviso_salida("No se pudo subir (push)", salida, self, " ".join(shlex.quote(a) for a in argv),
+                                      extra="Hay commits nuevos en el remoto: primero haz Pull." if rechazado else "")
+            terminar(ok)
+
+        self.app.correr(raiz, argv, fin)
+
+    # --- estado en la barra lateral ---
+    def visible(self):
+        return self.app.seleccionado() is self and self.app.win.is_active()
+
+    def marcar_actividad(self, campana=False):
+        if self.visible() or (self.actividad and not campana):
+            return
+        self.actividad = True
+        self.refrescar_fila()
+
+    def cambio_estado_claude(self, panel, anterior, mensaje):
+        if self.visible():
+            return self.refrescar_fila()
+        if panel.estado == "listo" and anterior == "trabajando":
+            self.no_visto = True
+            avisar(self.clave, "Claude terminó y te espera")
+        elif panel.estado == "atencion":
+            avisar(self.clave, mensaje or "Claude necesita tu permiso")
+        self.refrescar_fila()
+
+    def visto(self):
+        if self.actividad or self.no_visto:
+            self.actividad = self.no_visto = False
+            self.refrescar_fila()
+
+    def estado(self):
+        estados = [p.estado for p in self.paneles if p.tipo == "claude"]
+        if "atencion" in estados:
+            return "atencion", "● necesita tu permiso"
+        if "trabajando" in estados:
+            return "trabajando", "Claude trabajando…"
+        if self.no_visto:
+            return "listo", "● Claude te espera"
+        if self.actividad:
+            return "actividad", "● hay salida nueva"
+        return "", ""
+
+    def refrescar_fila(self):
+        ctx = self.fila.get_style_context()
+        (ctx.remove_class if self.abierto else ctx.add_class)("cerrado")
+        clave, texto = self.estado()
+        ectx = self.lbl_estado.get_style_context()
+        for c in ("atencion", "listo", "trabajando", "actividad"):
+            ectx.remove_class(f"estado-{c}")
+        if clave:
+            ectx.add_class(f"estado-{clave}")
+            self.lbl_estado.set_text(texto)
+            self.lbl_estado.show()
+        else:
+            self.lbl_estado.hide()
+        if clave == "trabajando":
+            self.spinner.show()
+            self.spinner.start()
+        else:
+            self.spinner.stop()
+            self.spinner.hide()
+
+    def a_sesion(self):
+        paneles = [p.a_dict() for p in self.paneles] if self.abierto else self.guardados
+        disposicion = serializar(self.raiz) if self.abierto else self.disposicion_guardada
+        return {"abierto": self.abierto, "paneles": paneles, "disposicion": disposicion,
+                "vista": self.vistas.get_visible_child_name(), "comentarios": self.comentarios}
+
+
+# ---------------------------------------------------------------------------
+# Explorador: archivos y git (ramas + historial) del proyecto seleccionado,
+# en una columna que se muestra u oculta con un botón (Ctrl+Shift+L).
+# ---------------------------------------------------------------------------
+
+COLORES_GIT = {"M": "#e2c08d", "A": "#73c991", "?": "#73c991", "D": "#f38ba8", "R": "#89b4fa", "U": "#f38ba8"}
+CARRILES = ["#539bf5", "#e5534b", "#57ab5a", "#e3b341", "#986ee2", "#39c5cf", "#e275ad", "#f0883e"]
+
+
+class Explorador:
+    MAX_ENTRADAS = 2000
+    COMMITS = 300
+
+    def __init__(self, app):
+        self.app = app
+        self.p = None
+        self.visible = False
+        self.ancho_guardado = 280
+        self.pagina_guardada = None
+        self.estados = {}             # ruta relativa al repo → letra de git (M, A, D, R, ?, U)
+        self.ignorados = set()
+        self.carpetas_con_cambios = set()
+        self.expandidas = {}          # por proyecto: carpetas abiertas en el árbol
+        self.commits_por_linea = {}   # línea del historial → hash
+        self._crear_widgets()
+
+    def _crear_widgets(self):
+        self.caja = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        self.caja.set_size_request(200, -1)
+        cabecera = Gtk.Box(spacing=6, margin=6)
+        self.paginas = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE, transition_duration=100)
+        refrescar = Gtk.Button.new_from_icon_name("view-refresh-symbolic", Gtk.IconSize.BUTTON)
+        refrescar.set_tooltip_text("Actualizar")
+        refrescar.connect("clicked", lambda *_: self.actualizar())
+        cabecera.pack_start(Gtk.StackSwitcher(stack=self.paginas), True, True, 0)
+        cabecera.pack_end(refrescar, False, False, 0)
+        self.lbl_raiz = Gtk.Label(xalign=0, margin_start=10, margin_end=10, margin_bottom=4)
+        self.lbl_raiz.set_ellipsize(Pango.EllipsizeMode.START)
+        self.lbl_raiz.get_style_context().add_class("info-git")
+
+        # Archivos: icono, nombre (markup), ruta, es carpeta, ya cargada, estado git (markup), nombre plano
+        self.modelo = Gtk.TreeStore(Gio.Icon, str, str, bool, bool, str, str)
+        self.arbol = Gtk.TreeView(model=self.modelo, headers_visible=False, enable_search=True, search_column=6,
+                                  tooltip_column=2)
+        columna = Gtk.TreeViewColumn()
+        icono = Gtk.CellRendererPixbuf()
+        texto = Gtk.CellRendererText(ellipsize=Pango.EllipsizeMode.END)
+        estado = Gtk.CellRendererText(xalign=1)
+        columna.pack_start(icono, False)
+        columna.pack_start(texto, True)
+        columna.pack_end(estado, False)
+        columna.add_attribute(icono, "gicon", 0)
+        columna.add_attribute(texto, "markup", 1)
+        columna.add_attribute(estado, "markup", 5)
+        self.arbol.append_column(columna)
+        self.arbol.connect("test-expand-row", self._al_expandir)
+        self.arbol.connect("row-activated", self._al_activar)
+        self.arbol.connect("button-press-event", self._click_arbol)
+        archivos = Gtk.ScrolledWindow()
+        archivos.add(self.arbol)
+        self.paginas.add_titled(archivos, "archivos", "Archivos")
+
+        # Git: rama actual, ramas y el historial como grafo
+        git_caja = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        self.lbl_rama = Gtk.Label(xalign=0, margin=8, wrap=True)
+        self.lista_ramas = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+        self.lista_ramas.connect("row-activated", self._menu_rama)
+        ramas = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, max_content_height=220,
+                                   propagate_natural_height=True)
+        ramas.add(self.lista_ramas)
+        self.expansor_ramas = Gtk.Expander(label="Ramas", expanded=True, margin_start=6, margin_end=6)
+        self.expansor_ramas.add(ramas)
+        historial = Gtk.Label(xalign=0, margin_start=8, margin_top=8, margin_bottom=4)
+        historial.set_markup("<b>Historial</b>  <small>(doble clic en un commit para verlo)</small>")
+        self.grafo = Gtk.TextView(editable=False, cursor_visible=False, monospace=True, wrap_mode=Gtk.WrapMode.NONE,
+                                  left_margin=6, top_margin=4)
+        self.grafo.connect("button-press-event", self._click_grafo)
+        buf = self.grafo.get_buffer()
+        for i, c in enumerate(CARRILES):
+            buf.create_tag(f"carril{i}", foreground=c, weight=Pango.Weight.BOLD)
+        buf.create_tag("ref", background="#2d3b55", foreground="#cdd6f4")
+        buf.create_tag("ref-actual", background="#539bf5", foreground="#0d1117", weight=Pango.Weight.BOLD)
+        buf.create_tag("ref-remota", background="#3b2d55", foreground="#d6c8f4")
+        buf.create_tag("ref-tag", background="#4a3d12", foreground="#f9e2af")
+        buf.create_tag("tenue", foreground="#7f849c")
+        grafo = Gtk.ScrolledWindow()
+        grafo.add(self.grafo)
+        git_caja.pack_start(self.lbl_rama, False, False, 0)
+        self.fila_sync = Gtk.Box(spacing=4, margin_start=8, margin_end=8, margin_bottom=6)
+        self.botones_sync = {}
+        for cual, texto, tip in (("pull", "↓ Pull", "Traer los cambios nuevos de la rama remota"),
+                                 ("push", "↑ Push", "Subir tus commits a la rama remota"),
+                                 ("fetch", "Fetch", "Consultar si hay cambios nuevos en el remoto")):
+            b = Gtk.Button(label=texto, tooltip_text=tip)
+            b.connect("clicked", lambda _b, c=cual: self._sincronizar(c))
+            self.botones_sync[cual] = b
+            self.fila_sync.pack_start(b, False, False, 0)
+        git_caja.pack_start(self.fila_sync, False, False, 0)
+        git_caja.pack_start(self.expansor_ramas, False, False, 0)
+        git_caja.pack_start(historial, False, False, 0)
+        git_caja.pack_start(grafo, True, True, 0)
+        self.paginas.add_titled(git_caja, "git", "Git")
+        self.paginas.connect("notify::visible-child-name", lambda *_: (self.actualizar(), self.app.sesion_cambiada()))
+
+        self.caja.pack_start(cabecera, False, False, 0)
+        self.caja.pack_start(self.lbl_raiz, False, False, 0)
+        self.caja.pack_start(self.paginas, True, True, 0)
+        self.caja.set_no_show_all(True)
+
+    # --- mostrar / ocultar ---
+    def poner_visible(self, visible):
+        if visible == self.visible:
+            return
+        if visible:
+            self.caja.set_no_show_all(False)
+            self.caja.show_all()
+            self.app.cuerpo.set_position(self.ancho_guardado)
+            if self.pagina_guardada:
+                self.paginas.set_visible_child_name(self.pagina_guardada)
+                self.pagina_guardada = None
+            self.visible = True
+            self.actualizar()
+        else:
+            self.ancho_guardado = self.app.cuerpo.get_position()
+            self.visible = False
+            self.caja.hide()
+        self.app.sesion_cambiada()
+
+    def ancho(self):
+        return self.app.cuerpo.get_position() if self.visible else self.ancho_guardado
+
+    def mostrar(self, proyecto):
+        if self.p is not proyecto:
+            self._recordar_expandidas()
+            self.p = proyecto
+            self.modelo.clear()
+            if self.visible:
+                self.actualizar()
+
+    def raiz_git(self):
+        if not self.p:
+            return None
+        return self.p.worktree if self.p.padre else self.p.git_top
+
+    def actualizar(self):
+        if not self.visible or not self.p:
+            return
+        self.lbl_raiz.set_text(bonita(self.p.ruta))
+        if self.paginas.get_visible_child_name() == "git":
+            self._cargar_git()
+        else:
+            self._cargar_arbol()
+
+    # --- estado de git de cada archivo (como los colores de VS Code) ---
+    def _leer_estados(self):
+        self.estados, self.ignorados, self.carpetas_con_cambios = {}, set(), set()
+        raiz = self.raiz_git()
+        if not raiz:
+            return
+        t = salida_de(["git", "-C", raiz, "status", "--porcelain=v1", "-z", "--ignored"]).split("\0")
+        i = 0
+        while i < len(t):
+            entrada = t[i]
+            i += 1
+            if len(entrada) < 4:
+                continue
+            xy, ruta = entrada[:2], entrada[3:].rstrip("/")
+            if xy[0] in "RC":
+                i += 1   # la ruta vieja viene en el siguiente
+            if xy == "!!":
+                self.ignorados.add(ruta)
+                continue
+            self.estados[ruta] = "?" if xy == "??" else ("U" if "U" in xy else (xy[1] if xy[1] != " " else xy[0]))
+            partes = ruta.split("/")
+            for k in range(1, len(partes) + (1 if entrada.endswith("/") else 0)):
+                self.carpetas_con_cambios.add("/".join(partes[:k]))
+
+    def _relativa(self, ruta):
+        raiz = self.raiz_git()
+        if not raiz:
+            return None
+        rel = os.path.relpath(ruta, raiz)
+        return None if rel.startswith("..") else rel
+
+    def _ignorado(self, rel):
+        partes = rel.split("/")
+        return any("/".join(partes[:k]) in self.ignorados for k in range(1, len(partes) + 1))
+
+    def _marcas(self, ruta, nombre, es_dir):
+        """Nombre (con color según git) y la letra de estado de la derecha."""
+        esc = GLib.markup_escape_text(nombre)
+        rel = self._relativa(ruta)
+        if rel is None:
+            return esc, ""
+        if self._ignorado(rel):
+            return f"<span alpha='45%'>{esc}</span>", ""
+        letra = self.estados.get(rel)
+        if letra:
+            c = COLORES_GIT.get(letra, "#e2c08d")
+            return f"<span foreground='{c}'>{esc}</span>", f"<span foreground='{c}'><b>{'U' if letra == '?' else letra}</b></span>"
+        if es_dir and rel in self.carpetas_con_cambios:
+            return f"<span foreground='#e2c08d'>{esc}</span>", "<span foreground='#e2c08d'>●</span>"
+        return esc, ""
+
+    # --- árbol de archivos (se carga de a una carpeta, al abrirla) ---
+    def _recordar_expandidas(self):
+        if not self.p:
+            return
+        abiertas = set()
+        self.arbol.map_expanded_rows(lambda _v, camino: abiertas.add(self.modelo[camino][2]))
+        self.expandidas[self.p.clave] = abiertas
+
+    def _cargar_arbol(self):
+        if self.modelo.get_iter_first():
+            self._recordar_expandidas()
+        self._leer_estados()
+        self.modelo.clear()
+        if not os.path.isdir(self.p.ruta):
+            return
+        self._llenar(None, self.p.ruta)
+        abiertas = self.expandidas.get(self.p.clave, set())
+
+        def reabrir(padre):
+            hijo = self.modelo.iter_children(padre)
+            while hijo:
+                if self.modelo[hijo][3] and self.modelo[hijo][2] in abiertas:
+                    self.arbol.expand_row(self.modelo.get_path(hijo), False)
+                    reabrir(hijo)
+                hijo = self.modelo.iter_next(hijo)
+
+        reabrir(None)
+
+    def _llenar(self, padre, carpeta):
+        try:
+            entradas = [e for e in os.scandir(carpeta) if e.name != ".git"]
+        except OSError:
+            return
+
+        def es_carpeta(e):
+            try:
+                return e.is_dir()
+            except OSError:
+                return False
+
+        entradas.sort(key=lambda e: (not es_carpeta(e), e.name.lower()))
+        for e in entradas[:self.MAX_ENTRADAS]:
+            dir_ = es_carpeta(e)
+            nombre, estado = self._marcas(e.path, e.name, dir_)
+            icono = Gio.ThemedIcon.new("folder-symbolic") if dir_ else \
+                Gio.content_type_get_symbolic_icon(Gio.content_type_guess(e.name, None)[0])
+            it = self.modelo.append(padre, [icono, nombre, e.path, dir_, False, estado, e.name])
+            if dir_:
+                self.modelo.append(it, [None, "<i>…</i>", "", False, True, "", ""])   # para que tenga flechita
+        if len(entradas) > self.MAX_ENTRADAS:
+            self.modelo.append(padre, [None, f"<i>… y {len(entradas) - self.MAX_ENTRADAS} más</i>", "", False, True, "", ""])
+
+    def _al_expandir(self, arbol, it, camino):
+        if not self.modelo[it][4]:
+            while self.modelo.iter_has_child(it):
+                self.modelo.remove(self.modelo.iter_children(it))
+            self._llenar(it, self.modelo[it][2])
+            self.modelo[it][4] = True
+        return False
+
+    def refrescar_estados(self):
+        """Cada tanto: vuelve a pintar los colores de git sin cerrar las carpetas abiertas."""
+        if not self.visible or not self.p or self.paginas.get_visible_child_name() != "archivos":
+            return
+        self._leer_estados()
+
+        def repintar(_m, _camino, it):
+            fila = self.modelo[it]
+            if fila[2]:
+                fila[1], fila[5] = self._marcas(fila[2], fila[6], fila[3])
+            return False
+
+        self.modelo.foreach(repintar)
+
+    def _al_activar(self, arbol, camino, _col):
+        fila = self.modelo[camino]
+        if not fila[2]:
+            return
+        if fila[3]:
+            if arbol.row_expanded(camino):
+                arbol.collapse_row(camino)
+            else:
+                arbol.expand_row(camino, False)
+        else:
+            Gtk.show_uri_on_window(self.app.win, Path(fila[2]).as_uri(), Gtk.get_current_event_time())
+
+    def _click_arbol(self, arbol, ev):
+        if ev.button != 3:
+            return False
+        destino = arbol.get_path_at_pos(int(ev.x), int(ev.y))
+        if not destino:
+            return False
+        camino = destino[0]
+        arbol.get_selection().select_path(camino)
+        ruta, es_dir = self.modelo[camino][2], self.modelo[camino][3]
+        if not ruta:
+            return True
+        rel = os.path.relpath(ruta, self.p.ruta)
+        opciones = [("Mencionar a Claude   (@" + rel + ")", lambda *_: self.mencionar(rel)),
+                    ("Pegar la ruta en la terminal", lambda *_: self.pegar_ruta(ruta)),
+                    ("Copiar la ruta", lambda *_: Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).set_text(ruta, -1))]
+        if es_dir:
+            opciones += [("Abrir una terminal aquí", lambda *_: self.p.agregar_panel("", "h", cwd=ruta)),
+                         ("Abrir la carpeta", lambda *_: Gtk.show_uri_on_window(self.app.win, Path(ruta).as_uri(), ev.time))]
+        else:
+            opciones += [("Abrir", lambda *_: Gtk.show_uri_on_window(self.app.win, Path(ruta).as_uri(), ev.time)),
+                         ("Mostrar en su carpeta", lambda *_: Gtk.show_uri_on_window(self.app.win, Path(ruta).parent.as_uri(), ev.time))]
+        menu = Gtk.Menu()
+        for texto, fn in opciones:
+            item = Gtk.MenuItem(label=texto)
+            item.connect("activate", fn)
+            menu.append(item)
+        menu.show_all()
+        menu.attach_to_widget(arbol, None)
+        menu.popup_at_pointer(ev)
+        self.menu = menu
+        return True
+
+    def mencionar(self, rel):
+        """Escribe @ruta en el Claude del proyecto (sin enviar), para que lo tenga en cuenta."""
+        p = self.p
+        claudes = [x for x in p.paneles if x.tipo == "claude"]
+        orden = ([p.ultimo_foco] if p.ultimo_foco in claudes else []) + claudes
+        panel = next((x for x in orden if x.claude_vivo()), None)
+        if not panel:
+            return self.app.aviso("No hay ningún Claude corriendo en este proyecto", "Abre uno con el botón Claude y vuelve a intentar.")
+        p.mostrar_vista("terminales")
+        panel.term.paste_text(f"@{rel} ")
+        GLib.idle_add(panel.enfocar)
+
+    def pegar_ruta(self, ruta):
+        p = self.p
+        panel = p.ultimo_foco if p.ultimo_foco in p.paneles else (p.paneles[0] if p.paneles else None)
+        if not panel:
+            return
+        cwd = panel.cwd_actual()
+        rel = os.path.relpath(ruta, cwd)
+        p.mostrar_vista("terminales")
+        panel.term.paste_text(shlex.quote(ruta if rel.startswith("..") else rel) + " ")
+        GLib.idle_add(panel.enfocar)
+
+    # --- git ---
+    def _cargar_git(self):
+        for fila in self.lista_ramas.get_children():
+            fila.destroy()
+        buf = self.grafo.get_buffer()
+        buf.set_text("")
+        self.commits_por_linea = {}
+        raiz = self.raiz_git()
+        if not raiz:
+            self.lbl_rama.set_markup("<i>Este proyecto no es un repositorio git.</i>")
+            self.expansor_ramas.hide()
+            self.fila_sync.hide()
+            return
+        self.expansor_ramas.show()
+        self.fila_sync.show()
+        e = self.p.estado_remoto() or {}
+        self.botones_sync["pull"].set_label(f"↓ Pull {e['atras']}" if e.get("atras") else "↓ Pull")
+        self.botones_sync["pull"].set_sensitive(bool(e.get("upstream")))
+        self.botones_sync["push"].set_label(("↑ Push " + str(e["adelante"]) if e.get("adelante") else "↑ Push")
+                                            if e.get("upstream") else "↑ Publicar")
+        self.botones_sync["push"].set_sensitive(bool(e.get("remotos")) and bool(e.get("rama")))
+        self.botones_sync["fetch"].set_sensitive(bool(e.get("remotos")))
+        actual = git_ok(raiz, "rev-parse", "--abbrev-ref", "HEAD") or "?"
+        texto = f"<b>⎇ {GLib.markup_escape_text(actual)}</b>"
+        sync = git_ok(raiz, "rev-list", "--left-right", "--count", "@{upstream}...HEAD")
+        if sync and len(sync.split()) == 2:
+            atras, adelante = sync.split()
+            texto += f"   <span foreground='#7f849c'>↓{atras} ↑{adelante}</span>"
+        cambios = len((salida_de(["git", "-C", raiz, "status", "--porcelain"]) or "").splitlines())
+        if cambios:
+            texto += f"   <span foreground='#e2c08d'>{plural(cambios, 'cambio')} sin commitear</span>"
+        self.lbl_rama.set_markup(texto)
+
+        remotos = set((git_ok(raiz, "remote") or "").split())
+        formato = "%(refname:short)\t%(committerdate:relative)"
+        locales = [l.split("\t") for l in (git_ok(raiz, "for-each-ref", "--sort=-committerdate", f"--format={formato}", "refs/heads") or "").splitlines()]
+        remotas = [l.split("\t") for l in (git_ok(raiz, "for-each-ref", "--sort=-committerdate", f"--format={formato}", "refs/remotes") or "").splitlines()]
+        remotas = [r for r in remotas if not r[0].endswith("/HEAD") and r[0] not in remotos]
+        for nombre, cuando in [(r[0], r[1] if len(r) > 1 else "") for r in locales]:
+            self.lista_ramas.add(self._fila_rama(nombre, cuando, nombre == actual, False))
+        for nombre, cuando in [(r[0], r[1] if len(r) > 1 else "") for r in remotas[:50]]:
+            self.lista_ramas.add(self._fila_rama(nombre, cuando, False, True))
+        self.lista_ramas.show_all()
+        self.expansor_ramas.set_label(f"Ramas ({len(locales)} locales" + (f", {len(remotas)} remotas)" if remotas else ")"))
+
+        salida = salida_de(["git", "-C", raiz, "log", "--graph", "--all", "--date-order", "-n", str(self.COMMITS),
+                            "--color=never", "--format=%x1f%h%x1f%D%x1f%s%x1f%ar"])
+        for n, linea in enumerate(salida.splitlines()):
+            partes = linea.split("\x1f")
+            for i, ch in enumerate(partes[0]):
+                if ch in "*|/\\_":
+                    buf.insert_with_tags_by_name(buf.get_end_iter(), {"*": "●", "|": "│"}.get(ch, ch),
+                                                 f"carril{(i // 2) % len(CARRILES)}")
+                else:
+                    buf.insert(buf.get_end_iter(), ch)
+            if len(partes) >= 5:
+                corto, refs, asunto, cuando = partes[1:5]
+                self.commits_por_linea[n] = corto
+                for ref in filter(None, refs.split(", ")):
+                    if ref.startswith("HEAD -> "):
+                        tag, ref = "ref-actual", ref[8:]
+                    elif ref == "HEAD":
+                        tag = "ref-actual"
+                    elif ref.startswith("tag: "):
+                        tag, ref = "ref-tag", ref[5:]
+                    elif ref.split("/")[0] in remotos:
+                        tag = "ref-remota"
+                    else:
+                        tag = "ref"
+                    buf.insert_with_tags_by_name(buf.get_end_iter(), f" {ref} ", tag)
+                    buf.insert(buf.get_end_iter(), " ")
+                buf.insert(buf.get_end_iter(), asunto + "  ")
+                buf.insert_with_tags_by_name(buf.get_end_iter(), f"{cuando} · {corto}", "tenue")
+            buf.insert(buf.get_end_iter(), "\n")
+        if not salida.strip():
+            buf.insert_with_tags_by_name(buf.get_end_iter(), "Todavía no hay commits.", "tenue")
+
+    def _sincronizar(self, cual):
+        p = self.p
+        if not p:
+            return
+        for b in self.botones_sync.values():
+            b.set_sensitive(False)
+
+        def fin(ok):
+            self.actualizar()
+            self.app.refrescar_git(p)
+
+        {"pull": p.git_pull, "push": p.git_push, "fetch": p.git_fetch}[cual](fin)
+
+    def _fila_rama(self, nombre, cuando, actual, remota):
+        fila = Gtk.ListBoxRow()
+        fila.rama, fila.remota, fila.actual = nombre, remota, actual
+        caja = Gtk.Box(spacing=6, margin_start=6, margin_end=6, margin_top=2, margin_bottom=2)
+        etiqueta = Gtk.Label(xalign=0)
+        etiqueta.set_ellipsize(Pango.EllipsizeMode.MIDDLE)
+        esc = GLib.markup_escape_text(nombre)
+        if actual:
+            etiqueta.set_markup(f"<span foreground='#539bf5'><b>● {esc}</b></span>")
+        else:
+            etiqueta.set_markup(f"<span alpha='70%'>{esc}</span>" if remota else f"  {esc}")
+        tiempo = Gtk.Label(label=cuando)
+        tiempo.get_style_context().add_class("info-git")
+        caja.pack_start(etiqueta, True, True, 0)
+        caja.pack_end(tiempo, False, False, 0)
+        fila.add(caja)
+        fila.set_tooltip_text(f"{nombre}\nClic: opciones")
+        return fila
+
+    def _menu_rama(self, lista, fila):
+        p = self.p
+        opciones = []
+        if not p.padre and not fila.actual:
+            opciones.append((f"Cambiar «{p.nombre}» a esta rama…", lambda *_: self._cambiar_rama(fila.rama, fila.remota)))
+        if not p.padre and p.git_top and not fila.remota:
+            opciones.append(("Nueva tarea desde esta rama…", lambda *_: self.app.dialogo_nueva_tarea(p, fila.rama)))
+        opciones.append(("Ver su historial en una terminal",
+                         lambda *_: p.agregar_panel(f"git log --graph --oneline --decorate {shlex.quote(fila.rama)}", "h")))
+        opciones.append(("Copiar el nombre", lambda *_: Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).set_text(fila.rama, -1)))
+        menu = Gtk.Menu()
+        for texto, fn in opciones:
+            item = Gtk.MenuItem(label=texto)
+            item.connect("activate", fn)
+            menu.append(item)
+        menu.show_all()
+        menu.attach_to_widget(fila, None)
+        menu.popup_at_widget(fila, Gdk.Gravity.SOUTH_WEST, Gdk.Gravity.NORTH_WEST, None)
+        self.menu = menu
+
+    def _cambiar_rama(self, rama, remota):
+        self.p.cambiar_rama(rama, remota=remota)   # misma lógica que el selector de ramas
+
+    def _click_grafo(self, vista, ev):
+        if ev.type != Gdk.EventType._2BUTTON_PRESS or ev.button != 1:
+            return False
+        x, y = vista.window_to_buffer_coords(Gtk.TextWindowType.WIDGET, int(ev.x), int(ev.y))
+        resultado = vista.get_iter_at_location(x, y)
+        it = resultado[1] if isinstance(resultado, tuple) else resultado
+        corto = self.commits_por_linea.get(it.get_line())
+        if corto and self.p:
+            self.p.agregar_panel(f"git show --stat --patch {corto}", "h")
+        return True
+
+
+# ---------------------------------------------------------------------------
+# La aplicación
+# ---------------------------------------------------------------------------
+
+class Orquesta(Gtk.Application):
+    def __init__(self):
+        prueba = "ORQUESTA_DIR" in os.environ
+        super().__init__(application_id="ar.orquesta.App",
+                         flags=Gio.ApplicationFlags.NON_UNIQUE if prueba else Gio.ApplicationFlags.FLAGS_NONE)
+        self.win = None
+        self.proyectos = []      # solo los de primer nivel; cada uno tiene sus .tareas
+        self.saliendo = False
+        self.panel_activo = None
+        self.ultimo_guardado = None
+        self.ultimo_scroll = time.time()
+        self.mtime_proyectos = 0
+        self.fuente = fuente_monoespaciada()
+        self.escala = 1.0
+        self.cola = []
+        self.cola_activa = False
+        self.segundos = 0
+        limpiar_entorno()
+
+    def todos(self):
+        """Proyectos y tareas, en el orden de la barra lateral."""
+        for p in self.proyectos:
+            yield p
+            yield from p.tareas
+
+    def encolar_arranque(self, panel):
+        """Arranca los paneles de a uno: si todos cargan el bashrc a la vez, algunos (oh-my-bash) chocan."""
+        self.cola.append(panel)
+        if not self.cola_activa:
+            self.cola_activa = True
+            GLib.idle_add(self._arrancar_siguiente)
+
+    def _arrancar_siguiente(self):
+        while self.cola:
+            panel = self.cola.pop(0)
+            if panel in panel.proyecto.paneles and not self.saliendo:
+                panel.arrancar()
+                break
+        if self.cola:
+            GLib.timeout_add(400, self._arrancar_siguiente)
+        else:
+            self.cola_activa = False
+        return False
+
+    def color(self, hexa):
+        c = Gdk.RGBA()
+        c.parse(hexa)
+        return c
+
+    # --- arranque ---
+    def do_activate(self):
+        if self.win:
+            self.win.present()
+            return
+        DIR.mkdir(parents=True, exist_ok=True)
+        escribir_hooks()
+        threading.Thread(target=entorno_interactivo, daemon=True).start()
+        Gtk.Settings.get_default().set_property("gtk-application-prefer-dark-theme", True)
+        estilo = Gtk.CssProvider()
+        estilo.load_from_data(CSS)
+        Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), estilo, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+
+        sesion = leer_json(SESION, {})
+        ventana = sesion.get("ventana", {})
+        self.escala = float(ventana.get("escala", 1.0))
+        self._crear_ventana(ventana)
+
+        for datos in leer_json(PROYECTOS, {}).get("proyectos", []):
+            self._cargar_proyecto(datos)
+        self.mtime_proyectos = self._mtime(PROYECTOS)
+
+        guardada = sesion.get("proyectos", {})
+        for p in list(self.todos()):
+            info = guardada.get(p.clave)
+            if not info:
+                continue
+            p.guardados = info.get("paneles", [])
+            p.disposicion_guardada = info.get("disposicion")   # sesiones viejas no la tienen: van lado a lado
+            p.comentarios = info.get("comentarios", [])
+            p.actualizar_titulo_cambios()
+            if info.get("abierto"):
+                p.abrir()
+                p.mostrar_vista(info.get("vista") or "terminales")
+
+        self.win.show_all()
+        for p in self.todos():
+            p.refrescar_fila()
+            p.actualizar_git()
+        self._actualizar_vacio()
+        elegido = next((p for p in self.todos() if p.clave == sesion.get("seleccionado")), None)
+        if elegido or self.proyectos:
+            self.lista.select_row((elegido or self.proyectos[0]).fila)
+        if self.explorador_al_inicio:
+            self.boton_explorador.set_active(True)
+
+        GLib.timeout_add(1000, self._cada_segundo)
+        GLib.timeout_add_seconds(3, self._autoguardar)
+        # Al apagar o cerrar sesión llega SIGTERM/SIGHUP: se guarda todo antes de salir.
+        try:
+            gi.require_version("GLibUnix", "2.0")
+            from gi.repository import GLibUnix
+            agregar_senal = GLibUnix.signal_add
+        except (ImportError, ValueError, AttributeError):
+            agregar_senal = GLib.unix_signal_add
+        for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+            agregar_senal(GLib.PRIORITY_HIGH, sig, self._senal)
+        if os.environ.get("ORQUESTA_CAPTURA"):
+            GLib.timeout_add_seconds(int(os.environ.get("ORQUESTA_CAPTURA_SEG", "8")), self._capturar)
+
+    def _crear_ventana(self, ventana):
+        win = self.win = Gtk.ApplicationWindow(application=self, title="Orquesta")
+        win.set_icon_name("utilities-terminal")
+        win.set_default_size(ventana.get("ancho", 1300), ventana.get("alto", 800))
+        if ventana.get("maximizada"):
+            win.maximize()
+        win.connect("delete-event", self._al_cerrar_ventana)
+        win.connect("key-press-event", self._atajos)
+        win.connect("focus-in-event", lambda *_: self.seleccionado() and self.seleccionado().visto())
+
+        self.cabecera = Gtk.HeaderBar(show_close_button=True, title="Orquesta")
+        agregar = Gtk.Button.new_from_icon_name("list-add-symbolic", Gtk.IconSize.BUTTON)
+        agregar.set_tooltip_text("Agregar proyecto (Ctrl+Shift+N)")
+        agregar.connect("clicked", lambda *_: self.dialogo_agregar())
+        self.cabecera.pack_start(agregar)
+        self.boton_explorador = Gtk.ToggleButton(tooltip_text="Explorador: archivos y git del proyecto (Ctrl+Shift+L)",
+                                                 image=Gtk.Image.new_from_icon_name("sidebar-show-symbolic", Gtk.IconSize.BUTTON))
+        self.boton_explorador.connect("toggled", lambda b: self.explorador.poner_visible(b.get_active()))
+        self.cabecera.pack_start(self.boton_explorador)
+        self.cabecera.pack_end(self._menu_principal())
+        win.set_titlebar(self.cabecera)
+
+        self.division = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL)
+        lateral = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
+        self.lista = Gtk.ListBox(selection_mode=Gtk.SelectionMode.BROWSE)
+        self.lista.set_sort_func(self._ordenar)
+        self.lista.connect("row-selected", self._al_seleccionar)
+        # Soltar una fila arrastrada: cambia el orden
+        self.lista.drag_dest_set(Gtk.DestDefaults.MOTION | Gtk.DestDefaults.DROP, [OBJETIVO_ARRASTRE], Gdk.DragAction.MOVE)
+        self.lista.connect("drag-motion", self._al_arrastrar_encima)
+        self.lista.connect("drag-leave", lambda lista, *_: lista.drag_unhighlight_row())
+        self.lista.connect("drag-data-received", self._al_soltar)
+        lateral.add(self.lista)
+        self.paginas = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE, transition_duration=120)
+        bienvenida = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, valign=Gtk.Align.CENTER, halign=Gtk.Align.CENTER)
+        texto = Gtk.Label(justify=Gtk.Justification.CENTER)
+        texto.set_markup("<big><b>Orquesta</b></big>\n\nAgrega tu primer proyecto con el botón <b>+</b>.\n"
+                         "Cada proyecto tiene sus terminales y su Claude,\ny al volver a abrir todo sigue donde lo dejaste.")
+        texto.get_style_context().add_class("vacio")
+        boton = Gtk.Button(label="Agregar proyecto")
+        boton.get_style_context().add_class("suggested-action")
+        boton.connect("clicked", lambda *_: self.dialogo_agregar())
+        bienvenida.pack_start(texto, False, False, 0)
+        bienvenida.pack_start(boton, False, False, 0)
+        self.paginas.add_named(bienvenida, "__bienvenida__")
+        self.division.pack1(lateral, False, False)
+        # Entre la lista de proyectos y las terminales: el explorador, que se muestra u oculta
+        self.explorador = Explorador(self)
+        self.cuerpo = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL)
+        self.cuerpo.pack1(self.explorador.caja, False, False)
+        self.cuerpo.pack2(self.paginas, True, False)
+        datos = ventana.get("explorador", {})
+        self.explorador.ancho_guardado = datos.get("ancho", 280)
+        if datos.get("pagina") in ("archivos", "git"):
+            self.explorador.pagina_guardada = datos["pagina"]   # se aplica al mostrarlo (GTK no deja antes)
+        self.division.pack2(self.cuerpo, True, False)
+        self.division.set_position(ventana.get("barra", 240))
+        win.add(self.division)
+        self.explorador_al_inicio = bool(datos.get("visible"))
+
+    def _menu_principal(self):
+        menu = Gtk.Menu()
+        auto = Gtk.CheckMenuItem(label="Abrir Orquesta al iniciar sesión")
+        auto.set_active(AUTOSTART.exists())
+        auto.connect("toggled", lambda item: self._autoarranque(item.get_active()))
+        atajos = Gtk.MenuItem(label="Atajos de teclado")
+        atajos.connect("activate", lambda *_: self._mostrar_atajos())
+        carpeta = Gtk.MenuItem(label="Abrir carpeta de datos")
+        carpeta.connect("activate", lambda *_: Gtk.show_uri_on_window(self.win, DIR.as_uri(), Gtk.get_current_event_time()))
+        alfabetico = Gtk.MenuItem(label="Ordenar proyectos de la A a la Z")
+        alfabetico.connect("activate", lambda *_: self.ordenar_alfabeticamente())
+        for item in (alfabetico, Gtk.SeparatorMenuItem(), auto, atajos, carpeta):
+            menu.append(item)
+        menu.show_all()
+        return Gtk.MenuButton(popup=menu, image=Gtk.Image.new_from_icon_name("open-menu-symbolic", Gtk.IconSize.BUTTON))
+
+    # --- orden de la lista ---
+    def _al_arrastrar_encima(self, lista, contexto, x, y, tiempo):
+        fila = lista.get_row_at_y(y)
+        if fila:
+            lista.drag_highlight_row(fila)
+        else:
+            lista.drag_unhighlight_row()
+        return False
+
+    def _al_soltar(self, lista, contexto, x, y, datos, info, tiempo):
+        lista.drag_unhighlight_row()
+        crudo = datos.get_data() if datos else None
+        if crudo:
+            self.soltar(bytes(crudo).decode("utf-8", "replace"), y)
+
+    def soltar(self, clave, y):
+        """Mueve el proyecto (o tarea) arrastrado al lugar donde lo soltaste."""
+        origen = next((p for p in self.todos() if p.clave == clave), None)
+        fila = self.lista.get_row_at_y(int(y))
+        if not origen or not fila or fila.proyecto is origen:
+            return False
+        destino = fila.proyecto
+        a = fila.get_allocation()
+        arriba = y < a.y + a.height / 2   # mitad de arriba: va antes; mitad de abajo: va después
+        if origen.padre:
+            # Una tarea solo se reordena dentro de su proyecto (vive en su repositorio)
+            hermanos = origen.padre.tareas
+            if destino is origen.padre:
+                indice = 0
+            elif destino.padre is origen.padre:
+                indice = hermanos.index(destino) + (0 if arriba else 1)
+            else:
+                return False
+            self._mover_en(hermanos, origen, indice)
+        else:
+            grupo = destino.padre or destino   # soltar sobre una tarea cuenta como su proyecto
+            if grupo is origen:
+                return False
+            indice = self.proyectos.index(grupo) + (0 if arriba and destino is grupo else 1)
+            self._mover_en(self.proyectos, origen, indice)
+        self._orden_cambiado()
+        return True
+
+    @staticmethod
+    def _mover_en(lista, elemento, indice):
+        actual = lista.index(elemento)
+        lista.pop(actual)
+        if indice > actual:
+            indice -= 1
+        lista.insert(max(0, min(indice, len(lista))), elemento)
+
+    def mover(self, p, delta):
+        """Subir (-1) o bajar (+1) un proyecto, o una tarea dentro de su proyecto."""
+        if not p:
+            return
+        lista = p.padre.tareas if p.padre else self.proyectos
+        i = lista.index(p)
+        if 0 <= i + delta < len(lista):
+            lista.insert(i + delta, lista.pop(i))
+            self._orden_cambiado()
+
+    def ordenar_alfabeticamente(self):
+        self.proyectos.sort(key=lambda p: p.nombre.lower())
+        self._orden_cambiado()
+
+    def _orden_cambiado(self):
+        self.lista.invalidate_sort()
+        self._guardar_proyectos()
+        self.sesion_cambiada()
+
+    # --- proyectos y tareas en la barra lateral ---
+    def _posicion(self, p):
+        if p.padre:
+            return (self.proyectos.index(p.padre), 1 + p.padre.tareas.index(p))
+        return (self.proyectos.index(p), 0)
+
+    def _ordenar(self, a, b):
+        try:
+            pa, pb = self._posicion(a.proyecto), self._posicion(b.proyecto)
+        except ValueError:
+            return 0
+        return (pa > pb) - (pa < pb)
+
+    def _mostrar(self, p):
+        """Agrega la fila y la página de un proyecto o tarea que ya está en las listas."""
+        self.lista.add(p.fila)
+        self.paginas.add_named(p.pagina, f"p:{p.clave}")
+        p.fila.show_all()
+        p.pagina.show_all()
+        p.contenido.set_visible_child_name("abierto" if p.abierto else "cerrado")
+        p.refrescar_fila()
+        p.aplicar_color()
+
+    def _ocultar(self, p):
+        if self.seleccionado() is p:
+            self.lista.unselect_row(p.fila)
+        self.lista.remove(p.fila)
+        self.paginas.remove(p.pagina)
+
+    def _cargar_proyecto(self, datos):
+        p = Proyecto(self, datos)
+        self.proyectos.append(p)
+        self._mostrar(p)
+        for datos_tarea in datos.get("tareas", []):
+            t = Proyecto(self, datos_tarea, padre=p)
+            p.tareas.append(t)
+            self._mostrar(t)
+        return p
+
+    def _guardar_proyectos(self):
+        escribir_json(PROYECTOS, {"proyectos": [p.a_json() for p in self.proyectos]})
+        self.mtime_proyectos = self._mtime(PROYECTOS)
+
+    def seleccionado(self):
+        fila = self.lista.get_selected_row() if self.win else None
+        return fila.proyecto if fila else None
+
+    def _al_seleccionar(self, lista, fila):
+        if not fila:
+            self.cabecera.set_subtitle(None)
+            return
+        p = fila.proyecto
+        self.paginas.set_visible_child(p.pagina)
+        self.explorador.mostrar(p)
+        if p.padre:
+            self.cabecera.set_subtitle(f"{p.padre.nombre} · tarea {p.nombre} · {bonita(p.ruta)}")
+            p.actualizar_git()
+        else:
+            self.cabecera.set_subtitle(bonita(p.ruta))
+        if not p.abierto:
+            p.abrir()
+        p.visto()
+        GLib.idle_add(p.enfocar)
+        self.sesion_cambiada()
+
+    def mover_seleccion(self, delta):
+        filas = list(self.todos())
+        if not filas:
+            return
+        actual = self.seleccionado()
+        i = filas.index(actual) if actual in filas else 0
+        self.lista.select_row(filas[(i + delta) % len(filas)].fila)
+
+    def _dialogo(self, titulo, accion):
+        d = Gtk.Dialog(title=titulo, transient_for=self.win, modal=True, use_header_bar=True)
+        d.add_button("Cancelar", Gtk.ResponseType.CANCEL)
+        ok = d.add_button(accion, Gtk.ResponseType.OK)
+        ok.get_style_context().add_class("suggested-action")
+        d.set_default_response(Gtk.ResponseType.OK)
+        grid = Gtk.Grid(column_spacing=12, row_spacing=10, margin=16)
+        d.get_content_area().add(grid)
+        error = Gtk.Label(xalign=0, wrap=True, max_width_chars=60)
+        error.get_style_context().add_class("estado-atencion")
+        return d, grid, error
+
+    @staticmethod
+    def _filas(grid, filas, error):
+        for i, (etiqueta, widget) in enumerate(filas):
+            lbl = Gtk.Label(label=etiqueta, xalign=1, yalign=0 if isinstance(widget, Gtk.Frame) else 0.5)
+            grid.attach(lbl, 0, i, 1, 1)
+            grid.attach(widget, 1, i, 1, 1)
+            widget.set_hexpand(True)
+        grid.attach(error, 0, len(filas), 2, 1)
+
+    def dialogo_agregar(self):
+        d, grid, error = self._dialogo("Agregar proyecto", "Agregar")
+        carpeta = Gtk.FileChooserButton(title="Elige la carpeta del proyecto", action=Gtk.FileChooserAction.SELECT_FOLDER)
+        carpeta.set_current_folder(str(HOME))
+        nombre = Gtk.Entry(activates_default=True, placeholder_text="mi-proyecto")
+        claude = Gtk.CheckButton(label="Claude Code", active=True)
+        terminal = Gtk.CheckButton(label="Una terminal al lado")
+        extra = Gtk.Entry(activates_default=True, placeholder_text="opcional, ej: npm run dev")
+        editado = [False]
+        nombre.connect("changed", lambda *_: editado.__setitem__(0, nombre.has_focus()))
+
+        def al_elegir(*_):
+            ruta = carpeta.get_filename()
+            if ruta and not editado[0]:
+                nombre.set_text(re.sub(r"[^\w.-]+", "-", Path(ruta).name).strip("-"))
+
+        carpeta.connect("file-set", al_elegir)
+        self._filas(grid, [("Carpeta", carpeta), ("Nombre", nombre), ("Paneles", claude), ("", terminal),
+                           ("Comando extra", extra)], error)
+        d.show_all()
+        while d.run() == Gtk.ResponseType.OK:
+            ruta, n = carpeta.get_filename(), nombre.get_text().strip()
+            if not ruta or not os.path.isdir(ruta):
+                error.set_text("Elige una carpeta.")
+            elif not NOMBRE_VALIDO.match(n):
+                error.set_text("El nombre solo puede tener letras, números, '.', '-' y '_'.")
+            elif any(p.nombre == n for p in self.proyectos):
+                error.set_text(f"Ya hay un proyecto llamado «{n}».")
+            else:
+                paneles = (["claude"] if claude.get_active() else []) + ([""] if terminal.get_active() else [])
+                if extra.get_text().strip():
+                    paneles.append(extra.get_text().strip())
+                p = self._cargar_proyecto({"nombre": n, "ruta": ruta, "paneles": paneles or [""]})
+                self._guardar_proyectos()
+                self._actualizar_vacio()
+                self.lista.select_row(p.fila)
+                break
+        d.destroy()
+
+    def dialogo_nueva_tarea(self, padre, base_inicial=None):
+        if not padre.git_top:
+            return self.aviso("Este proyecto no es un repositorio git",
+                              "Las tareas usan git worktree: cada una trabaja en su propia rama.")
+        d, grid, error = self._dialogo(f"Nueva tarea en {padre.nombre}", "Crear tarea")
+        nombre = Gtk.Entry(activates_default=True, placeholder_text="login-con-google")
+        actual = git_ok(padre.git_top, "rev-parse", "--abbrev-ref", "HEAD") or "HEAD"
+        ramas = (git_ok(padre.git_top, "for-each-ref", "--format=%(refname:short)", "refs/heads") or "").splitlines()
+        base = Gtk.ComboBoxText()
+        for r in ramas if actual in ramas else [actual] + ramas:
+            base.append(r, r)
+        base.set_active_id(base_inicial if base_inicial in ramas else actual)
+        instruccion = Gtk.TextView(wrap_mode=Gtk.WrapMode.WORD_CHAR, accepts_tab=False,
+                                   top_margin=6, bottom_margin=6, left_margin=6, right_margin=6)
+        desplazable = Gtk.ScrolledWindow(min_content_height=90, hscrollbar_policy=Gtk.PolicyType.NEVER)
+        desplazable.add(instruccion)
+        marco = Gtk.Frame()
+        marco.add(desplazable)
+        preparar = Gtk.Entry(text=sugerir_preparacion(padre.ruta), activates_default=True,
+                             placeholder_text="opcional, ej: pnpm install")
+        envs = sorted(f.name for f in Path(padre.ruta).glob(".env*") if f.is_file())
+        copiar = Gtk.CheckButton(label=f"Copiar {', '.join(envs[:3])}{'…' if len(envs) > 3 else ''}" if envs
+                                 else "Copiar archivos .env (no hay)", active=bool(envs), sensitive=bool(envs))
+        destino = Gtk.Label(xalign=0, wrap=True, max_width_chars=60)
+        destino.get_style_context().add_class("info-git")
+
+        def actualizar(*_):
+            n = nombre.get_text().strip() or "…"
+            destino.set_text(f"Se crea la rama «{n}» en {bonita(TAREAS / padre.nombre / n)}.\n"
+                             "Si la rama ya existe, la tarea la retoma.")
+
+        nombre.connect("changed", actualizar)
+        actualizar()
+        self._filas(grid, [("Nombre", nombre), ("Desde la rama", base), ("Qué hará Claude", marco),
+                           ("Preparar con", preparar), ("", copiar), ("", destino)], error)
+        d.set_default_size(560, -1)
+        d.show_all()
+        while d.run() == Gtk.ResponseType.OK:
+            n = nombre.get_text().strip()
+            if not NOMBRE_VALIDO.match(n):
+                error.set_text("El nombre solo puede tener letras, números, '.', '-' y '_'.")
+            elif any(t.nombre == n for t in padre.tareas):
+                error.set_text(f"Ya hay una tarea llamada «{n}» en este proyecto.")
+            elif git_ok(padre.git_top, "check-ref-format", "--branch", n) is None:
+                error.set_text(f"«{n}» no sirve como nombre de rama de git.")
+            else:
+                buf = instruccion.get_buffer()
+                texto = buf.get_text(buf.get_start_iter(), buf.get_end_iter(), False).strip()
+                d.get_window().set_cursor(Gdk.Cursor.new_from_name(d.get_display(), "wait"))
+                while Gtk.events_pending():
+                    Gtk.main_iteration()
+                try:
+                    self.crear_tarea(padre, n, base.get_active_id() or actual, texto,
+                                     preparar.get_text().strip(), copiar.get_active())
+                    break
+                except (ErrorGit, OSError) as e:
+                    error.set_text(str(e))
+                    d.get_window().set_cursor(None)
+        d.destroy()
+
+    def crear_tarea(self, padre, nombre, base, instruccion="", preparar="", copiar_env=True):
+        top = Path(padre.git_top)
+        worktree = TAREAS / padre.nombre / nombre
+        if worktree.exists():
+            raise ErrorGit(f"Ya existe la carpeta {bonita(worktree)}.")
+        worktree.parent.mkdir(parents=True, exist_ok=True)
+        if git_ok(top, "rev-parse", "--verify", "--quiet", f"refs/heads/{nombre}") is not None:
+            git(top, "worktree", "add", str(worktree), nombre)   # la rama ya existía: la tarea la retoma
+        else:
+            git(top, "worktree", "add", "-b", nombre, str(worktree), base)
+        # Si el proyecto es una subcarpeta del repo, la tarea trabaja en la misma subcarpeta.
+        relativa = os.path.relpath(os.path.realpath(padre.ruta), os.path.realpath(top))
+        ruta = worktree if relativa == "." else worktree / relativa
+        ruta.mkdir(parents=True, exist_ok=True)
+        if copiar_env:
+            for archivo in Path(padre.ruta).glob(".env*"):
+                if archivo.is_file() and not (ruta / archivo.name).exists():
+                    shutil.copy2(archivo, ruta / archivo.name)
+        t = Proyecto(self, {"nombre": nombre, "ruta": str(ruta), "paneles": ["claude", ""],
+                            "rama": nombre, "base": base, "worktree": str(worktree)}, padre=padre)
+        padre.tareas.append(t)
+        self._mostrar(t)
+        self._guardar_proyectos()
+        t.abrir([{"cmd": "claude", "inicial": instruccion or None}, {"cmd": "", "inicial": preparar or None}])
+        self.lista.select_row(t.fila)
+        t.actualizar_git()
+        return t
+
+    def borrar_tarea(self, t, preguntar=True, borrar_rama=None):
+        top = t.padre.git_top
+        existe = os.path.isdir(t.worktree)
+        sucios = len((git_ok(t.worktree, "status", "--porcelain") or "").splitlines()) if existe else 0
+        try:
+            sin_fusionar = int(git_ok(top, "rev-list", "--count", f"{t.base}..{t.rama}") or 0)
+        except ValueError:
+            sin_fusionar = 0
+        if preguntar:
+            lineas = [f"Se cierran sus terminales y se borra la carpeta {bonita(t.worktree)}."]
+            if sucios:
+                lineas.append(f"⚠ Tiene {plural(sucios, 'archivo')} sin commitear: se pierden.")
+            if sin_fusionar:
+                lineas.append(f"⚠ La rama tiene {plural(sin_fusionar, 'commit')} que no están en «{t.base}».")
+            d = Gtk.MessageDialog(transient_for=self.win, modal=True, message_type=Gtk.MessageType.QUESTION,
+                                  buttons=Gtk.ButtonsType.NONE, text=f"¿Borrar la tarea «{t.nombre}»?")
+            d.format_secondary_text("\n".join(lineas))
+            rama = Gtk.CheckButton(label=f"Borrar también la rama «{t.rama}»", active=sin_fusionar == 0)
+            if sin_fusionar:
+                rama.set_tooltip_text("Si la borras, esos commits se pierden")
+            d.get_message_area().pack_start(rama, False, False, 0)
+            rama.show()
+            d.add_button("Cancelar", Gtk.ResponseType.CANCEL)
+            d.add_button("Borrar tarea", Gtk.ResponseType.OK).get_style_context().add_class("destructive-action")
+            respuesta = d.run()
+            borrar_rama = rama.get_active()
+            d.destroy()
+            if respuesta != Gtk.ResponseType.OK:
+                return False
+        t.cerrar()
+        t.olvidar_archivos()
+        errores = []
+        try:
+            git(top, "worktree", "remove", "--force", t.worktree) if existe else git(top, "worktree", "prune")
+        except ErrorGit as e:
+            errores.append(str(e))
+        if borrar_rama and not errores:
+            try:
+                git(top, "branch", "-D", t.rama)
+            except ErrorGit as e:
+                errores.append(str(e))
+        try:
+            Path(t.worktree).parent.rmdir()   # ~/orquesta-tareas/<proyecto>, si quedó vacía
+        except OSError:
+            pass
+        seleccionada = self.seleccionado() is t
+        self._ocultar(t)
+        t.padre.tareas.remove(t)
+        self._guardar_proyectos()
+        self.sesion_cambiada()
+        if seleccionada:
+            self.lista.select_row(t.padre.fila)
+        if errores:
+            self.aviso("La tarea se quitó, pero git dio un error", "\n".join(errores))
+        return True
+
+    def quitar_proyecto(self, p):
+        if p.padre:
+            return self.borrar_tarea(p)
+        extra = (f" Sus {plural(len(p.tareas), 'tarea')} también salen de la lista; sus carpetas y ramas quedan en disco."
+                 if p.tareas else "")
+        if not self.confirmar(f"¿Quitar «{p.nombre}» de Orquesta?",
+                              "Se cierran sus terminales. La carpeta y sus archivos no se tocan." + extra, "Quitar"):
+            return
+        for x in [*p.tareas, p]:
+            x.cerrar()
+            x.olvidar_archivos()
+            self._ocultar(x)
+        self.proyectos.remove(p)
+        self._guardar_proyectos()
+        self._actualizar_vacio()
+        if self.proyectos and not self.seleccionado():
+            self.lista.select_row(self.proyectos[0].fila)
+        self.sesion_cambiada()
+
+    def _actualizar_vacio(self):
+        if not self.proyectos:
+            self.paginas.set_visible_child_name("__bienvenida__")
+            self.cabecera.set_subtitle(None)
+
+    def _sincronizar_proyectos(self):
+        """Si agregaste o quitaste proyectos con `orq` mientras la app estaba abierta."""
+        mtime = self._mtime(PROYECTOS)
+        if mtime == self.mtime_proyectos:
+            return
+        self.mtime_proyectos = mtime
+        en_disco = {d["nombre"]: d for d in leer_json(PROYECTOS, {}).get("proyectos", [])}
+        for p in list(self.proyectos):
+            if p.nombre not in en_disco and not any(x.abierto for x in [p, *p.tareas]):
+                for x in [*p.tareas, p]:
+                    self._ocultar(x)
+                self.proyectos.remove(p)
+        actuales = {p.nombre for p in self.proyectos}
+        for nombre, datos in en_disco.items():
+            if nombre not in actuales:
+                self._cargar_proyecto(datos)
+        self._actualizar_vacio()
+
+    @staticmethod
+    def _mtime(ruta):
+        try:
+            return ruta.stat().st_mtime
+        except OSError:
+            return 0
+
+    # --- paneles y teclado ---
+    def marcar_panel_activo(self, panel):
+        if self.panel_activo and self.panel_activo is not panel:
+            try:
+                self.panel_activo.caja.get_style_context().remove_class("activo")
+            except Exception:
+                pass
+        self.panel_activo = panel
+        panel.caja.get_style_context().add_class("activo")
+
+    def _panel_enfocado(self):
+        p = self.seleccionado()
+        if p and self.panel_activo in p.paneles:
+            return self.panel_activo
+        return None
+
+    def _atajos(self, win, ev):
+        ctrl, shift, alt = Gdk.ModifierType.CONTROL_MASK, Gdk.ModifierType.SHIFT_MASK, Gdk.ModifierType.MOD1_MASK
+        mods = ev.state & (ctrl | shift | alt)
+        k = Gdk.keyval_to_lower(ev.keyval)
+        panel, proyecto = self._panel_enfocado(), self.seleccionado()
+        if mods == ctrl | shift:
+            if k == Gdk.KEY_c and panel and panel.term.has_focus():
+                panel.term.copy_clipboard_format(Vte.Format.TEXT)
+                return True
+            if k == Gdk.KEY_v and panel and panel.term.has_focus():
+                panel.term.paste_clipboard()
+                return True
+            if k == Gdk.KEY_d and proyecto:
+                proyecto.mostrar_vista("terminales" if proyecto.vistas.get_visible_child_name() == "cambios" else "cambios")
+                return True
+            if k == Gdk.KEY_t and proyecto:
+                proyecto.agregar_panel("")
+                return True
+            if k == Gdk.KEY_w and panel:
+                proyecto.cerrar_panel(panel)
+                return True
+            if k == Gdk.KEY_n:
+                self.dialogo_agregar()
+                return True
+            if k == Gdk.KEY_b and proyecto:
+                self.dialogo_nueva_tarea(proyecto.padre or proyecto)
+                return True
+            if k in (Gdk.KEY_e, Gdk.KEY_o) and proyecto and proyecto.abierto:
+                proyecto.agregar_panel("", "h" if k == Gdk.KEY_e else "v", junto_a=panel)
+                return True
+            if k == Gdk.KEY_x and proyecto:
+                proyecto.alternar_zoom(panel)
+                return True
+            if k == Gdk.KEY_l:
+                self.boton_explorador.set_active(not self.boton_explorador.get_active())
+                return True
+            if k == Gdk.KEY_f and proyecto and proyecto.abierto:
+                destino = panel or (proyecto.ultimo_foco if proyecto.ultimo_foco in proyecto.paneles else proyecto.paneles[0])
+                destino.abrir_busqueda()
+                return True
+        if mods == alt and proyecto and k in (Gdk.KEY_Left, Gdk.KEY_Right, Gdk.KEY_Up, Gdk.KEY_Down):
+            proyecto.mover_foco({Gdk.KEY_Left: "izquierda", Gdk.KEY_Right: "derecha",
+                                 Gdk.KEY_Up: "arriba", Gdk.KEY_Down: "abajo"}[k])
+            return True
+        if mods in (ctrl, ctrl | shift):
+            if k in (Gdk.KEY_plus, Gdk.KEY_equal, Gdk.KEY_KP_Add):
+                return self._zoom(self.escala * 1.1)
+            if k in (Gdk.KEY_minus, Gdk.KEY_underscore, Gdk.KEY_KP_Subtract):
+                return self._zoom(self.escala / 1.1)
+            if k in (Gdk.KEY_0, Gdk.KEY_KP_0):
+                return self._zoom(1.0)
+        if mods == ctrl and k in (Gdk.KEY_Page_Up, Gdk.KEY_Page_Down):
+            self.mover_seleccion(-1 if k == Gdk.KEY_Page_Up else 1)
+            return True
+        if mods == ctrl | shift and k in (Gdk.KEY_Page_Up, Gdk.KEY_Page_Down):
+            self.mover(proyecto, -1 if k == Gdk.KEY_Page_Up else 1)
+            return True
+        if mods == alt and Gdk.KEY_1 <= k <= Gdk.KEY_9:
+            filas = list(self.todos())
+            i = k - Gdk.KEY_1
+            if i < len(filas):
+                self.lista.select_row(filas[i].fila)
+            return True
+        return False
+
+    def _zoom(self, escala):
+        self.escala = max(0.5, min(3.0, escala))
+        for p in self.todos():
+            for panel in p.paneles:
+                panel.term.set_font_scale(self.escala)
+        self.sesion_cambiada()
+        return True
+
+    def _mostrar_atajos(self):
+        texto = ("Ctrl+Shift+N   agregar proyecto\n"
+                 "Ctrl+Shift+B   nueva tarea (rama + worktree)\n"
+                 "Ctrl+Shift+D   ver Terminales / Cambios (diff)\n"
+                 "Enter o doble clic en el diff   comentar líneas\n"
+                 "Ctrl+Shift+E   dividir: terminal al lado\n"
+                 "Ctrl+Shift+O   dividir: terminal abajo\n"
+                 "Ctrl+Shift+X   maximizar / restaurar el panel\n"
+                 "Ctrl+Shift+F   buscar en la terminal (Enter: anterior, Shift+Enter: siguiente)\n"
+                 "Ctrl+Shift+L   mostrar / ocultar el explorador\n"
+                 "Alt+flechas   pasar al panel de al lado\n"
+                 "Ctrl+Shift+T   nueva terminal\n"
+                 "Ctrl+Shift+W   cerrar el panel\n"
+                 "Ctrl+Shift+C / V   copiar / pegar\n"
+                 "Ctrl+RePág / AvPág   anterior / siguiente\n"
+                 "Ctrl+Shift+RePág / AvPág   subir / bajar el proyecto en la lista\n"
+                 "Arrastrar un proyecto en la lista   cambiar su lugar\n"
+                 "Alt+1 … Alt+9   ir al elemento N de la lista\n"
+                 "Ctrl + / − / 0   tamaño de letra\n"
+                 "Ctrl+clic   abrir un enlace")
+        self.aviso("Atajos de teclado", texto, mono=True)
+
+    def correr(self, cwd, argv, al_terminar, entrada=None, extra_env=None):
+        """Ejecuta git o claude sin congelar la ventana. al_terminar(ok, salida) se llama al final."""
+        entorno = dict(entorno_interactivo())
+        entorno["GIT_TERMINAL_PROMPT"] = "0"   # que falle con un mensaje en vez de quedarse esperando una clave
+        entorno.update(extra_env or {})
+        banderas = Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_MERGE
+        if entrada is not None:
+            banderas |= Gio.SubprocessFlags.STDIN_PIPE
+        try:
+            lanzador = Gio.SubprocessLauncher.new(banderas)
+            lanzador.set_cwd(str(cwd))
+            lanzador.set_environ([f"{k}={v}" for k, v in entorno.items()])
+            proc = lanzador.spawnv(argv)
+        except GLib.Error as e:
+            mensaje = e.message
+            GLib.idle_add(lambda: al_terminar(False, mensaje) and False)
+            return
+
+        def fin(p, resultado, *_):
+            try:
+                _, salida, _ = p.communicate_utf8_finish(resultado)
+            except GLib.Error as e:
+                salida = e.message
+            al_terminar(p.get_successful(), salida or "")
+
+        proc.communicate_utf8_async(entrada, None, fin)
+
+    def aviso_salida(self, titulo, salida, proyecto=None, comando=None, extra=""):
+        """Aviso con lo que dijo git, y la opción de repetirlo en una terminal (ahí sí te puede pedir la clave)."""
+        if any(s in salida for s in ("terminal prompts disabled", "Authentication failed", "could not read Username",
+                                     "Permission denied (publickey")):
+            extra = (extra + "\n" if extra else "") + ("Git necesita tu usuario/contraseña o tu clave. Hazlo una vez en "
+                                                       "una terminal y queda guardado para las próximas.")
+        d = Gtk.MessageDialog(transient_for=self.win, modal=True, message_type=Gtk.MessageType.WARNING,
+                              buttons=Gtk.ButtonsType.NONE, text=titulo)
+        if extra:
+            d.format_secondary_text(extra)
+        texto = Gtk.TextView(editable=False, monospace=True, wrap_mode=Gtk.WrapMode.WORD_CHAR, left_margin=6, top_margin=6)
+        texto.get_buffer().set_text(salida.strip()[-4000:] or "(sin detalles)")
+        marco = Gtk.ScrolledWindow(min_content_height=110, max_content_height=300, min_content_width=520,
+                                   propagate_natural_height=True)
+        marco.add(texto)
+        d.get_message_area().pack_start(marco, True, True, 0)
+        marco.show_all()
+        if proyecto and comando:
+            d.add_button("Hacerlo en una terminal", 1)
+        d.add_button("Cerrar", Gtk.ResponseType.CLOSE)
+        respuesta = d.run()
+        d.destroy()
+        if respuesta == 1:
+            proyecto.agregar_panel(comando, "v")
+
+    def rama_cambiada(self, p):
+        """Después de cambiar de rama: todo lo que muestra la rama o los archivos se actualiza."""
+        for selector in (p.selector_rama, p.revisor.selector if p.revisor else None):
+            if selector:
+                selector.actualizar()
+        if p.revisor and p.vistas.get_visible_child_name() == "cambios":
+            p.revisor.actualizar()
+        if self.explorador.visible and self.explorador.p is p:
+            self.explorador.actualizar()
+        for panel in p.paneles:
+            panel.actualizar_cabecera()
+
+    def refrescar_git(self, p):
+        """Después de un commit, push o pull: actualiza el explorador, los contadores y el resumen de la tarea."""
+        if self.explorador.visible and self.explorador.p is p:
+            self.explorador.actualizar()
+        if p.padre:
+            p.actualizar_git()
+        if p.revisor and p.vistas.get_visible_child_name() == "cambios":
+            p.revisor.actualizar_sync()
+
+    def _fetch_automatico(self):
+        """Cada 5 minutos, en silencio: así los ↓ de Pull están al día (un fetch por repositorio)."""
+        vistos = set()
+        for p in self.todos():
+            raiz = p.raiz_repo() if p.abierto else None
+            if not raiz or not os.path.isdir(raiz) or not git_ok(raiz, "remote"):
+                continue
+            comun = git_ok(raiz, "rev-parse", "--git-common-dir") or ".git"
+            clave = os.path.realpath(os.path.join(raiz, comun))
+            if clave in vistos:
+                continue
+            vistos.add(clave)
+            p.git_fetch(lambda ok, p=p: self.refrescar_git(p), silencioso=True)
+
+    def aviso(self, titulo, detalle, mono=False):
+        d = Gtk.MessageDialog(transient_for=self.win, modal=True, message_type=Gtk.MessageType.INFO,
+                              buttons=Gtk.ButtonsType.OK, text=titulo)
+        if mono:
+            d.format_secondary_markup(f"<tt>{GLib.markup_escape_text(detalle)}</tt>")
+        else:
+            d.format_secondary_text(detalle)
+        d.run()
+        d.destroy()
+
+    def confirmar(self, titulo, detalle, accion, destructivo=True):
+        d = Gtk.MessageDialog(transient_for=self.win, modal=True, message_type=Gtk.MessageType.QUESTION,
+                              buttons=Gtk.ButtonsType.NONE, text=titulo)
+        d.format_secondary_text(detalle)
+        d.add_button("Cancelar", Gtk.ResponseType.CANCEL)
+        b = d.add_button(accion, Gtk.ResponseType.OK)
+        b.get_style_context().add_class("destructive-action" if destructivo else "suggested-action")
+        r = d.run()
+        d.destroy()
+        return r == Gtk.ResponseType.OK
+
+    def _autoarranque(self, activo):
+        if activo:
+            AUTOSTART.parent.mkdir(parents=True, exist_ok=True)
+            AUTOSTART.write_text("[Desktop Entry]\nType=Application\nName=Orquesta\n"
+                                 f"Exec={SCRIPT}\nIcon=utilities-terminal\nX-GNOME-Autostart-enabled=true\n",
+                                 encoding="utf-8")
+        else:
+            AUTOSTART.unlink(missing_ok=True)
+
+    # --- sesión ---
+    def estado_sesion(self):
+        ventana = {"escala": round(self.escala, 3), "barra": self.division.get_position(),
+                   "maximizada": self.win.is_maximized(),
+                   "explorador": {"visible": self.explorador.visible, "pagina": self.explorador.paginas.get_visible_child_name(),
+                                  "ancho": self.explorador.ancho()}}
+        if not self.win.is_maximized():
+            ventana["ancho"], ventana["alto"] = self.win.get_size()
+        sel = self.seleccionado()
+        return {"version": 1, "ventana": ventana, "seleccionado": sel.clave if sel else None,
+                "proyectos": {p.clave: p.a_sesion() for p in self.todos()}}
+
+    def sesion_cambiada(self):
+        self.ultimo_guardado = None
+
+    def guardar(self, pantallas=False):
+        estado = self.estado_sesion()
+        if estado != self.ultimo_guardado:
+            escribir_json(SESION, estado)
+            self.ultimo_guardado = estado
+        if pantallas:
+            for p in self.todos():
+                for panel in p.paneles:
+                    panel.guardar_pantalla()
+            self.ultimo_scroll = time.time()
+
+    def _autoguardar(self):
+        if not self.saliendo:
+            self.guardar(pantallas=time.time() - self.ultimo_scroll > 30)
+        return True
+
+    def _cada_segundo(self):
+        if self.saliendo:
+            return False
+        self.segundos += 1
+        for p in self.todos():
+            cambio = False
+            for panel in p.paneles:
+                if panel.tipo == "claude":
+                    cambio |= panel.leer_evento()
+                elif panel.pid:
+                    anterior = panel.cwd
+                    if panel.cwd_actual() != anterior:
+                        panel.actualizar_cabecera()
+            if cambio:
+                p.refrescar_fila()
+            if p.padre and p.abierto and self.segundos % 5 == 0:
+                p.actualizar_git()
+        if self.segundos % 5 == 0:
+            self.explorador.refrescar_estados()
+            sel = self.seleccionado()
+            if sel and sel.selector_rama:
+                sel.selector_rama.actualizar()   # por si cambiaste de rama en una terminal o lo hizo Claude
+            if sel and sel.revisor and sel.abierto and sel.vistas.get_visible_child_name() == "cambios":
+                sel.revisor.refresco_suave()
+        if self.segundos % 300 == 0:
+            self._fetch_automatico()
+        self._sincronizar_proyectos()
+        return True
+
+    def salir(self):
+        if self.saliendo:
+            return
+        self.guardar(pantallas=True)
+        self.saliendo = True
+        for p in self.todos():
+            for panel in p.paneles:
+                panel.matar()
+        self.quit()
+
+    def _al_cerrar_ventana(self, *_):
+        trabajando = [p.clave for p in self.todos() if any(x.estado == "trabajando" for x in p.paneles)]
+        if trabajando and not self.confirmar("Claude está trabajando en: " + ", ".join(trabajando),
+                                             "Si cierras ahora se corta lo que está haciendo. Lo demás se guarda.",
+                                             "Cerrar igual"):
+            return True
+        self.salir()
+        return False
+
+    def _senal(self, *_):
+        self.salir()
+        return False
+
+    def _capturar(self):
+        import cairo
+        a = self.win.get_allocation()
+        sup = cairo.ImageSurface(cairo.FORMAT_ARGB32, a.width, a.height)
+        self.win.draw(cairo.Context(sup))
+        sup.write_to_png(os.environ["ORQUESTA_CAPTURA"])
+        return False
+
+
+if __name__ == "__main__":
+    sys.exit(Orquesta().run([sys.argv[0]]))
