@@ -1,0 +1,118 @@
+# Orquesta
+
+Tus proyectos, cada uno con sus terminales y su agente de código (Claude Code, Codex o Gemini CLI), en una sola
+ventana. La sesión se guarda sola: al volver a abrir, aunque hayas apagado la PC, cada proyecto vuelve con sus
+paneles, cada agente retoma su conversación y cada terminal vuelve a su carpeta con lo que tenía en pantalla.
+
+Es una app de escritorio para Linux (GTK 3), hecha en Python.
+
+## Qué hace
+
+- **Proyectos y tareas.** Cada proyecto tiene sus paneles (terminales, agentes o comandos como `npm run dev`),
+  divididos al lado o abajo. En un repo git, cada *tarea* es un `git worktree` con su propia rama, su agente y su
+  terminal: varios agentes trabajan a la vez sin pisarse, y al terminar se fusiona y se borra.
+- **Agentes.** Claude Code, Codex CLI o Gemini CLI, a elección por proyecto. Orquesta sabe si cada uno está
+  trabajando, terminó o te pide permiso (y te avisa), y al reabrir retoma su conversación.
+- **Cambios.** El diff del proyecto con comentarios por línea que se le mandan al agente; commit (con mensaje escrito
+  por el agente si quieres), push, pull y fetch.
+- **Git a la GitKraken.** Historial como grafo, detalle de cada commit, cherry-pick, revert, tags, reset, ramas
+  (crear, fusionar, comparar, renombrar, borrar), guardar aparte (stash) y resolver conflictos parte por parte, o
+  pedírselo al agente. «Explícame este commit / esta rama» con el agente.
+- **Explorador** de archivos con los colores de git y los íconos de Material Icon Theme (si lo tienes en VS Code).
+- **Vault** de Obsidian para leer y editar: Markdown como lo muestra Obsidian, Dataview (TABLE, LIST, TASK), enlaces,
+  renombrar y mover arreglando los enlaces, buscar.
+- **Temas** Rústico y Brisa, modo claro y oscuro.
+
+## Requisitos
+
+- Linux con Python 3.11 o más nuevo y git.
+- GTK 3, VTE 2.91 y, para ver las notas con formato, WebKitGTK 4.1 (sin WebKitGTK las notas se abren para editar).
+  En Ubuntu o Debian:
+
+  ```bash
+  sudo apt install python3-gi gir1.2-gtk-3.0 gir1.2-vte-2.91 gir1.2-webkit2-4.1
+  ```
+
+- Opcional: [Claude Code](https://claude.com/claude-code), [Codex CLI](https://developers.openai.com/codex/cli) o
+  [Gemini CLI](https://geminicli.com). Si eliges uno que no está instalado, Orquesta te dice cómo instalarlo.
+
+## Instalar
+
+```bash
+./instalar.sh
+```
+
+Copia el paquete a `~/.local/share/orquesta` y los comandos `orquesta` (la app) y `orq` (manejar proyectos desde la
+terminal) a `~/.local/bin`. No necesita `sudo`. Para actualizar, vuelve a correrlo y reinicia la app.
+
+## Dónde guarda las cosas
+
+En `~/.config/orquesta/` (o `$ORQUESTA_DIR`):
+
+| Archivo | Qué es |
+|---|---|
+| `proyectos.json` | Tus proyectos y tareas (compartido con `orq`). |
+| `sesion.json` | Lo que tenías abierto: paneles, carpetas, conversaciones, tema. |
+| `scroll/` | Lo que había en pantalla en cada terminal. |
+| `eventos/` | Lo que reporta cada agente (trabajando, te espera, pide permiso). |
+| `orquesta.log` | Errores que no cortan la app pero conviene poder ver. |
+
+Las carpetas de las tareas van en `~/orquesta-tareas/<proyecto>/<tarea>` (o `$ORQUESTA_TAREAS`).
+
+## Cómo está armado
+
+```
+bin/orquesta          lanzador: busca el paquete (en el repo o instalado) y arranca
+bin/orq               el comando para manejar proyectos desde la terminal
+src/orquesta/
+  cli.py              punto de entrada; con --hook responde a los agentes sin cargar GTK
+  config.py           rutas y JSON
+  sistema.py          el entorno de tus terminales, procesos de cada panel, avisos del escritorio
+  agentes.py          Claude Code, Codex y Gemini CLI: cómo se abren, retoman y avisan
+  hooks.py            lo que ejecutan los agentes en cada evento
+  git.py              comandos de git y lectura de su estado (se puede usar desde hilos)
+  conflictos.py       partir y unir las marcas de conflicto
+  colores.py          paletas y modo claro
+  divisiones.py       el árbol de paneles (al lado / abajo)
+  revision.py         comentarios de revisión → mensaje para el agente
+  registro.py         el log
+  notas/              el vault, Markdown y Dataview (sin interfaz)
+  ui/                 la interfaz GTK: tema, íconos, panel, proyecto, revisor (Cambios),
+                      explorador, notas (Vault), detalle de commit, acciones de git
+  app.py              la ventana principal, la sesión y los atajos
+tests/
+  unit/               la lógica, sin pantalla (medio segundo)
+  integracion/        escenarios que abren la app de verdad y la manejan
+  datos/              un vault de ejemplo
+```
+
+La lógica (git, agentes, notas) no depende de la interfaz, así se prueba sola. La interfaz importa GTK desde un
+único lugar (`ui/gtk.py`), que es donde se eligen las versiones.
+
+## Desarrollo
+
+```bash
+python3 -m venv --system-site-packages .venv      # --system-site-packages: usa el GTK del sistema
+.venv/bin/pip install ruff pytest
+bin/orquesta                                       # corre la app desde el repo
+```
+
+Pruebas:
+
+```bash
+.venv/bin/pytest                    # todas (los escenarios de interfaz necesitan una pantalla)
+.venv/bin/pytest -m "not gui"       # solo las rápidas, sin pantalla
+```
+
+Las pruebas nunca tocan tu configuración ni tus proyectos: usan una carpeta de datos temporal, repos y un vault de
+ejemplo, y agentes falsos (`tests/integracion/falsos/`). Cada escenario deja su informe en `tests/salida/`.
+
+Estilo:
+
+```bash
+.venv/bin/ruff check src tests
+.venv/bin/ruff format src tests
+```
+
+Commits con [Conventional Commits](https://www.conventionalcommits.org/es/) en español (`feat:`, `fix:`,
+`refactor:`…), cada cambio en su rama `feature/…` y fusionado en `main`.
