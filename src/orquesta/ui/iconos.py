@@ -1,0 +1,228 @@
+"""Íconos de archivos: el Material Icon Theme de VS Code si está instalado."""
+
+import json
+import os
+import re
+import threading
+
+from orquesta.colores import MODO
+from orquesta.config import HOME
+from orquesta.notas.texto import EXT_IMAGEN
+from orquesta.ui.gtk import Gdk, GdkPixbuf, GLib, Gtk
+
+# --- Íconos de archivos: el "Material Icon Theme" de VS Code si lo tienes instalado (se usa desde ahí; si no
+# está, quedan los íconos del sistema). Resuelve como VS Code: nombre exacto, extensión (la más larga primero),
+# lenguaje, y carpetas por nombre (abierta / cerrada). En modo claro usa sus variantes claras. ---
+_MATERIAL = {}
+EXT_LENGUAJE = {
+    "py": "python",
+    "pyw": "python",
+    "js": "javascript",
+    "mjs": "javascript",
+    "cjs": "javascript",
+    "ts": "typescript",
+    "jsx": "javascriptreact",
+    "tsx": "typescriptreact",
+    "sh": "shellscript",
+    "bash": "shellscript",
+    "zsh": "shellscript",
+    "yml": "yaml",
+    "yaml": "yaml",
+    "md": "markdown",
+    "txt": "plaintext",
+    "ini": "ini",
+    "cfg": "ini",
+    "conf": "ini",
+    "xml": "xml",
+    "sql": "sql",
+}
+
+
+_MATERIAL_LOCK = threading.Lock()
+
+
+def material():
+    """Los datos del tema (material-icons.json de la versión más nueva instalada), o None si no está."""
+    with _MATERIAL_LOCK:
+        return _cargar_material()
+
+
+def _cargar_material():
+    if "datos" not in _MATERIAL:
+        _MATERIAL.update(datos=None, dir=None, iconos={})
+        candidatos = []
+        for base in (
+            HOME / ".vscode/extensions",
+            HOME / ".vscode-oss/extensions",
+            HOME / ".cursor/extensions",
+            HOME / ".windsurf/extensions",
+        ):
+            for d in base.glob("pkief.material-icon-theme-*/dist/material-icons.json"):
+                version = re.findall(r"\d+", d.parent.parent.name.rsplit("-", 1)[-1])
+                candidatos.append((tuple(int(x) for x in version), str(d)))
+        for _, archivo in sorted(candidatos, reverse=True):
+            try:
+                with open(archivo, encoding="utf-8") as f:
+                    _MATERIAL.update(datos=json.load(f), dir=os.path.dirname(archivo))
+                break
+            except (OSError, ValueError):
+                continue
+    return _MATERIAL["datos"]
+
+
+def icono_material(nombre, carpeta=False, abierta=False):
+    """El Gio.Icon de Material para ese archivo o carpeta, o None si el tema no está instalado."""
+    d = material()
+    if not d:
+        return None
+    luz = d.get("light", {}) if MODO["actual"] == "claro" else {}
+
+    def buscar(tabla, clave):
+        return (luz.get(tabla) or {}).get(clave) or (d.get(tabla) or {}).get(clave)
+
+    n = nombre.lower()
+    if carpeta:
+        ident = buscar("folderNamesExpanded" if abierta else "folderNames", n) or d.get("folderExpanded" if abierta else "folder")
+    else:
+        ident = buscar("fileNames", n)
+        partes = n.split(".")
+        for i in range(1, len(partes)):  # "a.test.ts": primero "test.ts", después "ts"
+            if ident:
+                break
+            ident = buscar("fileExtensions", ".".join(partes[i:]))
+        if not ident and len(partes) > 1 and partes[-1] in EXT_LENGUAJE:
+            ident = buscar("languageIds", EXT_LENGUAJE[partes[-1]])
+        ident = ident or d.get("file")
+    if ident not in _MATERIAL["iconos"]:
+        # Se dibuja una vez a imagen y se guarda: un ícono de archivo SVG GTK lo vuelve a leer en cada dibujado.
+        ruta = (d.get("iconDefinitions", {}).get(ident) or {}).get("iconPath")
+        ruta = os.path.normpath(os.path.join(_MATERIAL["dir"], ruta)) if ruta else None
+        imagen = None
+        if ruta and os.path.isfile(ruta):
+            try:
+                escala = _MATERIAL.get("escala") or escala_pantalla()
+                imagen = GdkPixbuf.Pixbuf.new_from_file_at_size(ruta, 16 * escala, 16 * escala)
+            except GLib.Error:
+                imagen = None
+        _MATERIAL["iconos"][ident] = imagen
+    return _MATERIAL["iconos"][ident]
+
+
+def escala_pantalla():
+    pantalla = Gdk.Display.get_default()
+    return pantalla.get_monitor(0).get_scale_factor() if pantalla and pantalla.get_n_monitors() else 1
+
+
+def precargar_iconos():
+    """Al arrancar, en un hilo: lee el tema y deja listos los íconos más comunes. Pasar cada SVG a imagen tarda
+    unos 3 ms la primera vez; así no se espera eso al elegir un proyecto o abrir una carpeta."""
+    _MATERIAL["escala"] = escala_pantalla()  # esto toca la pantalla: en el hilo principal
+
+    def trabajo():
+        if not material():
+            return
+        for nombre in (
+            ".gitignore",
+            ".env",
+            "dockerfile",
+            "docker-compose.yml",
+            "package.json",
+            "package-lock.json",
+            "pnpm-lock.yaml",
+            "readme.md",
+            "claude.md",
+            "license",
+            "makefile",
+            "requirements.txt",
+            "pyproject.toml",
+            "tsconfig.json",
+            "x.py",
+            "x.js",
+            "x.ts",
+            "x.tsx",
+            "x.jsx",
+            "x.json",
+            "x.md",
+            "x.yml",
+            "x.yaml",
+            "x.toml",
+            "x.txt",
+            "x.lock",
+            "x.sh",
+            "x.html",
+            "x.css",
+            "x.scss",
+            "x.sql",
+            "x.php",
+            "x.ini",
+            "x.xml",
+            "x.svg",
+            "x.png",
+            "x.jpg",
+            "x.pdf",
+            "x.log",
+            "x.pyc",
+            "x.vue",
+            "x.go",
+        ):
+            icono_material(nombre)
+        for carpeta in (
+            "x",
+            "src",
+            "tests",
+            "test",
+            "docs",
+            "scripts",
+            "node_modules",
+            ".git",
+            ".github",
+            ".vscode",
+            ".venv",
+            "venv",
+            "__pycache__",
+            "dist",
+            "build",
+            "public",
+            "assets",
+            "components",
+            "config",
+            "core",
+            "api",
+            "app",
+            "lib",
+            "utils",
+            ".claude",
+            "templates",
+            "migrations",
+            "routes",
+            "services",
+            "models",
+            "views",
+            "static",
+            "images",
+            ".next",
+            "styles",
+            "hooks",
+            "pages",
+        ):
+            icono_material(carpeta, True)
+            icono_material(carpeta, True, True)
+
+    threading.Thread(target=trabajo, daemon=True).start()
+
+
+def imagen_archivo(nombre, carpeta=False):
+    """Un Gtk.Image con el ícono Material del archivo (para listas), o None si el tema no está."""
+    icono = icono_material(nombre, carpeta)
+    return Gtk.Image.new_from_gicon(icono, Gtk.IconSize.MENU) if icono else None
+
+
+def icono_archivo(rel):
+    ext = os.path.splitext(rel)[1].lower()
+    if ext == ".md":
+        return "text-x-generic-symbolic"
+    if ext in EXT_IMAGEN:
+        return "image-x-generic-symbolic"
+    if ext == ".canvas":
+        return "x-office-drawing-symbolic"
+    return "x-office-document-symbolic"

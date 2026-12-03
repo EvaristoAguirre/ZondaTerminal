@@ -1,0 +1,49 @@
+[project]
+name = "orquesta"
+version = "0.4.0"
+description = "Tus proyectos, cada uno con sus terminales y su agente de código (Claude Code, Codex o Gemini CLI), en una sola ventana."
+readme = "README.md"
+requires-python = ">=3.11"
+# PyGObject (GTK 3, VTE, WebKitGTK) viene del sistema: en Ubuntu/Debian, python3-gi, gir1.2-vte-2.91 y gir1.2-webkit2-4.1.
+dependencies = []
+
+[project.optional-dependencies]
+dev = ["ruff", "pytest"]
+
+[project.scripts]
+orquesta = "orquesta.cli:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.ruff]
+line-length = 130
+target-version = "py311"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+# E/W: estilo, F: errores (nombres sin definir, imports de más), B: bugs típicos, UP: Python moderno, I: orden de imports
+select = ["E", "W", "F", "B", "UP", "I"]
+ignore = [
+    "E402",   # gi.require_version() tiene que ir antes de importar de gi.repository
+    "E731",   # lambdas con nombre: se usan como callbacks cortos de GTK
+    "B008",   # llamadas en valores por defecto: usado a propósito en algunos widgets
+]
+
+[tool.ruff.lint.per-file-ignores]
+# CSS, HTML y JS dentro de textos: partir sus líneas no aporta nada
+"src/orquesta/ui/tema.py" = ["E501"]
+"src/orquesta/notas/markdown.py" = ["E501"]
+"tests/integracion/escenarios/notas.py" = ["E501"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["orquesta"]
+
+[tool.pytest.ini_options]
+markers = ["gui: abre la app de verdad (necesita pantalla)"]
+testpaths = ["tests"]
+pythonpath = ["src"]

@@ -1,2 +1,33 @@
+# Python
 __pycache__/
-*.pyc
+*.py[cod]
+*.egg-info/
+build/
+dist/
+
+# Entornos virtuales y variables locales
+.venv/
+venv/
+.env
+.env.*
+
+# Herramientas de desarrollo
+.ruff_cache/
+.pytest_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# Lo que generan las pruebas (capturas, repos y configuraciones de ejemplo)
+tests/salida/
+
+# Editores y sistema
+.idea/
+.vscode/
+*.swp
+*~
+.DS_Store
+
+# Configuración local de Claude Code (no se comparte)
+.claude/settings.local.json
+CLAUDE.local.md
