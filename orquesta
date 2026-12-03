@@ -186,11 +186,120 @@ CSS = b"""
 # --- Temas: "Rústico" (el de siempre) y "Brisa" (moderno: íconos, esquinas redondeadas, colores suaves) ---
 TEMA = {"actual": "rustico"}
 TEMAS = {
-    "rustico": {"nombre": "Rústico", "fondo": FONDO, "texto": TEXTO, "paleta": PALETA, "notas": "#1b1b22"},
+    "rustico": {"nombre": "Rústico", "fondo": FONDO, "texto": TEXTO, "paleta": PALETA, "notas": "#1b1b22",
+                "claro": {"fondo": "#ffffff", "texto": "#1f2328",
+                          "paleta": ["#171421", "#c01c28", "#26a269", "#a2734c", "#12488b", "#a347ba", "#2aa1b3", "#d0cfcc",
+                                     "#5e5c64", "#f66151", "#33d17a", "#e9ad0c", "#2a7bde", "#c061cb", "#33c7de", "#ffffff"]}},
     "brisa": {"nombre": "Brisa", "fondo": "#15151c", "texto": "#e2e0ec", "notas": "#15151c",
               "paleta": ["#3b3a4a", "#f2869e", "#93d6a0", "#f2d58a", "#8fb3f7", "#c3a6f5", "#8bd8cf", "#c8c5d6",
-                         "#56546a", "#f7a1b5", "#ace3b6", "#f6e2a6", "#a9c5fa", "#d3bdf8", "#a6e6de", "#e8e6f2"]},
+                         "#56546a", "#f7a1b5", "#ace3b6", "#f6e2a6", "#a9c5fa", "#d3bdf8", "#a6e6de", "#e8e6f2"],
+              "claro": {"fondo": "#fbfbfe", "texto": "#2b2838",
+                        "paleta": ["#3b3a4a", "#d6336c", "#2b8a3e", "#b35c00", "#3b5bdb", "#7048e8", "#0c8599", "#c8c5d6",
+                                   "#6e6a80", "#e64980", "#37b24d", "#d9a514", "#4c6ef5", "#845ef7", "#15aabf", "#ffffff"]}},
 }
+
+# --- Modo claro / oscuro (botón ☀/☾ de la barra de arriba). Todo está pensado en oscuro; en claro, cada color
+# fijo pasa por este mapa. Los fondos oscuros pasan a claros y los textos claros a oscuros. Los de acento,
+# a versiones más fuertes que se lean sobre blanco. ---
+MODO = {"actual": "oscuro"}
+CLARO = {
+    # fondos
+    "#121218": "#f4f3f8", "#15151c": "#fbfbfe", "#16161c": "#ffffff", "#17171e": "#eeedf4", "#1b1b22": "#ffffff",
+    "#1b1b23": "#f4f3f8", "#1b1b24": "#e9e8f0", "#1e1e27": "#ffffff", "#1f1f29": "#ffffff", "#202129": "#f6f8fa",
+    "#24252e": "#f1f2f5", "#262631": "#dcdae6", "#2a2836": "#e6e3f2", "#2b2b37": "#d0cddc", "#30303c": "#d6d3e0",
+    "#30313b": "#d0d7de", "#3a3a48": "#e2e0ea",
+    # textos
+    "#e7e5f0": "#24212e", "#d9d6e6": "#3a3648", "#dcd9e8": "#2b2838", "#8f8ba0": "#6d6980", "#9894ab": "#6b6880",
+    "#e6dcff": "#4b2fb0", "#ece4ff": "#4b2fb0", "#e2d7ff": "#4b2fb0", "#f2edff": "#3b2a80", "#dcdde3": "#1f2328",
+    "#f0f0f5": "#1f2328", "#f3f3f8": "#1f2328", "#c6c8d1": "#24292f", "#cdd6f4": "#24292f", "#b8bac4": "#57606a",
+    "#a6adc8": "#57606a", "#8b8d98": "#6e7781", "#7f849c": "#6e7781", "#7c7f8c": "#6e7781", "#6c7086": "#8c959f",
+    "#9399b2": "#6e7781", "#8b949e": "#6e7781", "#15131c": "#ffffff",
+    # acento violeta
+    "#a78bfa": "#7c5ce0", "#baa4fc": "#6a4bd0", "#a48cf7": "#8250df", "#19142b": "#ffffff", "#cba6f7": "#8250df",
+    "#986ee2": "#8250df", "#d6c8f4": "#6639ba",
+    # estados, git y colores de proyecto
+    "#ffa348": "#bc4c00", "#f0883e": "#bc4c00", "#fab387": "#bc4c00", "#57e389": "#1a7f37", "#a6e3a1": "#1a7f37",
+    "#73c991": "#1a7f37", "#57ab5a": "#1a7f37", "#62a0ea": "#0969da", "#539bf5": "#0969da", "#89b4fa": "#0969da",
+    "#8ab4f8": "#0969da", "#89dceb": "#1b7c83", "#39c5cf": "#1b7c83", "#f9e2af": "#9a6700", "#e2c08d": "#9a6700",
+    "#e3b341": "#9a6700", "#f38ba8": "#cf222e", "#e5534b": "#cf222e", "#f5a3b9": "#b4233f", "#e275ad": "#bf3989",
+    "#f5c2e7": "#bf3989", "#a0785a": "#7d5236",
+    # fondos de diff, referencias y resaltados
+    "#163521": "#dafbe1", "#3a1b20": "#ffebe9", "#1b2133": "#ddf4ff", "#4a3d12": "#fff8c5", "#2d3b55": "#ddf4ff",
+    "#3b2d55": "#fbefff", "#26304a": "#dbe9f9", "#0d1117": "#ffffff", "#4a3f1e": "#fff8c5", "#6b5414": "#ffe58f",
+    # blanco translúcido (hover, separadores) sobre fondo oscuro → negro translúcido sobre fondo claro
+    "#ffffff": "#000000",
+}
+_HEX = re.compile(r"#[0-9a-fA-F]{6}\b")
+
+
+def tono(color):
+    """El color tal cual en modo oscuro; su equivalente en modo claro."""
+    if MODO["actual"] != "claro" or not isinstance(color, str):
+        return color
+    return CLARO.get(color.lower(), color)
+
+
+def tono_css(css):
+    """Pasa por tono() cada color #rrggbb de un CSS (str o bytes)."""
+    if MODO["actual"] != "claro":
+        return css
+    if isinstance(css, bytes):
+        return tono_css(css.decode()).encode()
+    return _HEX.sub(lambda m: CLARO.get(m.group(0).lower(), m.group(0)), css)
+
+
+ETIQUETAS_COLOR = []   # (buffer, nombre, colores en oscuro): al cambiar de modo se vuelven a pintar
+
+
+def etiqueta_color(buf, nombre, **props):
+    """buf.create_tag con colores que siguen el modo claro/oscuro."""
+    colores = {k: v for k, v in props.items() if k in ("foreground", "background", "paragraph_background")}
+    ETIQUETAS_COLOR.append((buf, nombre, colores))
+    return buf.create_tag(nombre, **{**props, **{k: tono(v) for k, v in colores.items()}})
+
+
+def recolorear_etiquetas():
+    for buf, nombre, colores in ETIQUETAS_COLOR:
+        tag = buf.get_tag_table().lookup(nombre)
+        if tag:
+            for clave, valor in colores.items():
+                tag.set_property(clave, tono(valor))
+
+
+TEMA_GTK = {}   # el tema de GTK de tu escritorio, para volver a él en modo oscuro
+
+
+def existe_tema_gtk(nombre):
+    if nombre in ("Adwaita", "HighContrast"):
+        return True
+    datos = [str(HOME / ".themes"), str(HOME / ".local/share/themes")] + [
+        os.path.join(d, "themes") for d in (os.environ.get("XDG_DATA_DIRS") or "/usr/local/share:/usr/share").split(":")]
+    return any(os.path.isdir(os.path.join(d, nombre, "gtk-3.0")) for d in datos)
+
+
+def poner_variante_gtk(claro):
+    """El tema de GTK en su versión clara u oscura: Yaru-blue-dark ↔ Yaru-blue (si no existe, Adwaita)."""
+    ajustes = Gtk.Settings.get_default()
+    original = TEMA_GTK.setdefault("sistema", ajustes.get_property("gtk-theme-name") or "Adwaita")
+    if claro:
+        base = original[:-5] if original.lower().endswith("-dark") else original
+        nombre = base if existe_tema_gtk(base) else "Adwaita"
+    else:
+        nombre = original
+    if ajustes.get_property("gtk-theme-name") != nombre:
+        ajustes.set_property("gtk-theme-name", nombre)
+    ajustes.set_property("gtk-application-prefer-dark-theme", not claro)
+
+
+def colores_terminal():
+    """(texto, fondo, paleta) de las terminales según el tema y el modo."""
+    tema = TEMAS[TEMA["actual"]]
+    t = tema["claro"] if MODO["actual"] == "claro" else tema
+    return t["texto"], t["fondo"], t["paleta"]
+
+
+def color_notas():
+    return tono(TEMAS[TEMA["actual"]]["notas"])
 CSS_BRISA = b"""
 window.brisa { background-color: #121218; color: #e7e5f0; }
 window.brisa label, window.brisa button, window.brisa entry, window.brisa menuitem { font-family: "Ubuntu Sans", "Noto Sans", "Cantarell", sans-serif; }
@@ -633,7 +742,7 @@ def pintar(widget, css):
     widget._estilo_propio = None
     if css:
         estilo = Gtk.CssProvider()
-        estilo.load_from_data(css.encode())
+        estilo.load_from_data(tono_css(css).encode())
         ctx.add_provider(estilo, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 1)
         widget._estilo_propio = estilo
 
@@ -941,9 +1050,8 @@ class Panel:
         return False
 
     def aplicar_colores(self):
-        tema = TEMAS[TEMA["actual"]]
-        self.term.set_colors(self.app.color(tema["texto"]), self.app.color(tema["fondo"]),
-                             [self.app.color(c) for c in tema["paleta"]])
+        texto, fondo, paleta = colores_terminal()
+        self.term.set_colors(self.app.color(texto), self.app.color(fondo), [self.app.color(c) for c in paleta])
 
     def pintar_cabecera(self, color):
         pintar(self.cabecera, f".cabecera-panel {{ background: alpha({color}, 0.16); }}"
@@ -1324,7 +1432,7 @@ class SelectorRamas:
         etiqueta.set_ellipsize(Pango.EllipsizeMode.MIDDLE)
         esc = GLib.markup_escape_text(nombre)
         if actual:
-            etiqueta.set_markup(f"<span foreground='#539bf5'><b>● {esc}</b></span>")
+            etiqueta.set_markup(f"<span foreground='{tono('#539bf5')}'><b>● {esc}</b></span>")
         elif remota:
             etiqueta.set_markup(f"<span alpha='75%'>☁ {esc}</span>")
         else:
@@ -1368,10 +1476,10 @@ class SelectorRamas:
             return
         raiz = self.p.raiz_repo()
         if git_ok(raiz, "check-ref-format", "--branch", nombre) is None:
-            self.lbl_nueva.set_markup(f"<small><span foreground='#ffa348'>«{GLib.markup_escape_text(nombre)}» no sirve como nombre de rama</span></small>")
+            self.lbl_nueva.set_markup(f"<small><span foreground='{tono('#ffa348')}'>«{GLib.markup_escape_text(nombre)}» no sirve como nombre de rama</span></small>")
             return
         if git_ok(raiz, "rev-parse", "--verify", "--quiet", f"refs/heads/{nombre}") is not None:
-            self.lbl_nueva.set_markup(f"<small><span foreground='#ffa348'>Ya existe la rama «{GLib.markup_escape_text(nombre)}»</span></small>")
+            self.lbl_nueva.set_markup(f"<small><span foreground='{tono('#ffa348')}'>Ya existe la rama «{GLib.markup_escape_text(nombre)}»</span></small>")
             return
         self.pop.popdown()
         self.p.cambiar_rama(nombre, nueva=True)
@@ -1451,12 +1559,12 @@ class Revisor:
         self.vista.connect("key-press-event", self._tecla)
         self.vista.connect("button-press-event", self._click)
         buf = self.vista.get_buffer()
-        buf.create_tag("gutter", foreground="#6c7086")
-        buf.create_tag("mas", paragraph_background="#163521")
-        buf.create_tag("menos", paragraph_background="#3a1b20")
-        buf.create_tag("hunk", foreground="#89b4fa", paragraph_background="#1b2133")
-        buf.create_tag("info", foreground="#a6adc8", style=Pango.Style.ITALIC)
-        buf.create_tag("comentado", paragraph_background="#4a3d12")
+        etiqueta_color(buf, "gutter", foreground="#6c7086")
+        etiqueta_color(buf, "mas", paragraph_background="#163521")
+        etiqueta_color(buf, "menos", paragraph_background="#3a1b20")
+        etiqueta_color(buf, "hunk", foreground="#89b4fa", paragraph_background="#1b2133")
+        etiqueta_color(buf, "info", foreground="#a6adc8", style=Pango.Style.ITALIC)
+        etiqueta_color(buf, "comentado", paragraph_background="#4a3d12")
         desplazable = Gtk.ScrolledWindow()
         desplazable.get_style_context().add_class("diff")
         desplazable.add(self.vista)
@@ -1775,8 +1883,8 @@ class Revisor:
         self.lista.show_all()
         mas = sum(int(a["mas"]) for a in archivos if a["mas"].isdigit())
         menos = sum(int(a["menos"]) for a in archivos if a["menos"].isdigit())
-        self.lbl_total.set_markup(f"<b>{plural(len(archivos), 'archivo')}</b>  <span foreground='#a6e3a1'>+{mas}</span> "
-                                  f"<span foreground='#f38ba8'>−{menos}</span>" if archivos else "<b>Sin cambios</b>")
+        self.lbl_total.set_markup(f"<b>{plural(len(archivos), 'archivo')}</b>  <span foreground='{tono('#a6e3a1')}'>+{mas}</span> "
+                                  f"<span foreground='{tono('#f38ba8')}'>−{menos}</span>" if archivos else "<b>Sin cambios</b>")
         self.lbl_total.set_tooltip_text(f"Cambios {self.describir()}")
         if not archivos:
             self.archivo = None
@@ -1810,7 +1918,7 @@ class Revisor:
         caja = Gtk.Box(spacing=8)
         caja.get_style_context().add_class("archivo-diff")
         estado = Gtk.Label()
-        estado.set_markup(f"<tt><b><span foreground='{COLORES_ESTADO.get(a['estado'], '#cdd6f4')}'>"
+        estado.set_markup(f"<tt><b><span foreground='{tono(COLORES_ESTADO.get(a['estado'], '#cdd6f4'))}'>"
                           f"{'N' if a['estado'] == '?' else a['estado']}</span></b></tt>")
         textos = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         carpeta, nombre = os.path.split(a["ruta"])
@@ -1826,8 +1934,8 @@ class Revisor:
         if a["mas"] == "-":
             cifras.set_markup("<small>binario</small>")
         else:
-            cifras.set_markup(f"<small><span foreground='#a6e3a1'>+{a['mas']}</span> "
-                              f"<span foreground='#f38ba8'>−{a['menos']}</span></small>")
+            cifras.set_markup(f"<small><span foreground='{tono('#a6e3a1')}'>+{a['mas']}</span> "
+                              f"<span foreground='{tono('#f38ba8')}'>−{a['menos']}</span></small>")
         marca = self._estado_de(a["ruta"])
         if marca:
             chk = Gtk.CheckButton()
@@ -2556,7 +2664,7 @@ class Proyecto:
             pintar(self.punto, f"* {{ background: {c or '#3a3a48'}; background-image: none; border: none; box-shadow: none; "
                                f"border-radius: 0; min-width: {tam}px; min-height: {tam}px; padding: 0; }}")
             texto = (self.nombre[:1] if self.padre else iniciales(self.nombre)).upper()
-            etiqueta.set_markup(f"<span foreground='{'#15131c' if c else '#d9d6e6'}' weight='heavy' "
+            etiqueta.set_markup(f"<span foreground='{tono('#15131c' if c else '#d9d6e6')}' weight='heavy' "
                                 f"size='{'x-small' if self.padre else 'small'}'>{GLib.markup_escape_text(texto)}</span>")
         else:
             pintar(self.punto, None)
@@ -3273,13 +3381,13 @@ class Explorador:
         self.grafo.connect("button-press-event", self._click_grafo)
         buf = self.grafo.get_buffer()
         for i, c in enumerate(CARRILES):
-            buf.create_tag(f"carril{i}", foreground=c, weight=Pango.Weight.BOLD)
-        buf.create_tag("ref", background="#2d3b55", foreground="#cdd6f4")
-        buf.create_tag("ref-actual", background="#539bf5", foreground="#0d1117", weight=Pango.Weight.BOLD)
-        buf.create_tag("ref-remota", background="#3b2d55", foreground="#d6c8f4")
-        buf.create_tag("ref-tag", background="#4a3d12", foreground="#f9e2af")
-        buf.create_tag("tenue", foreground="#7f849c")
-        buf.create_tag("elegido", paragraph_background="#26304a")
+            etiqueta_color(buf, f"carril{i}", foreground=c, weight=Pango.Weight.BOLD)
+        etiqueta_color(buf, "ref", background="#2d3b55", foreground="#cdd6f4")
+        etiqueta_color(buf, "ref-actual", background="#539bf5", foreground="#0d1117", weight=Pango.Weight.BOLD)
+        etiqueta_color(buf, "ref-remota", background="#3b2d55", foreground="#d6c8f4")
+        etiqueta_color(buf, "ref-tag", background="#4a3d12", foreground="#f9e2af")
+        etiqueta_color(buf, "tenue", foreground="#7f849c")
+        etiqueta_color(buf, "elegido", paragraph_background="#26304a")
         grafo = Gtk.ScrolledWindow()
         grafo.add(self.grafo)
         git_caja.pack_start(self.lbl_rama, False, False, 0)
@@ -3393,10 +3501,10 @@ class Explorador:
             return f"<span alpha='45%'>{esc}</span>", ""
         letra = self.estados.get(rel)
         if letra:
-            c = COLORES_GIT.get(letra, "#e2c08d")
+            c = tono(COLORES_GIT.get(letra, "#e2c08d"))
             return f"<span foreground='{c}'>{esc}</span>", f"<span foreground='{c}'><b>{'U' if letra == '?' else letra}</b></span>"
         if es_dir and rel in self.carpetas_con_cambios:
-            return f"<span foreground='#e2c08d'>{esc}</span>", "<span foreground='#e2c08d'>●</span>"
+            return f"<span foreground='{tono('#e2c08d')}'>{esc}</span>", f"<span foreground='{tono('#e2c08d')}'>●</span>"
         return esc, ""
 
     # --- árbol de archivos (se carga de a una carpeta, al abrirla) ---
@@ -3567,10 +3675,10 @@ class Explorador:
         sync = git_ok(raiz, "rev-list", "--left-right", "--count", "@{upstream}...HEAD")
         if sync and len(sync.split()) == 2:
             atras, adelante = sync.split()
-            texto += f"   <span foreground='#7f849c'>↓{atras} ↑{adelante}</span>"
+            texto += f"   <span foreground='{tono('#7f849c')}'>↓{atras} ↑{adelante}</span>"
         cambios = len((salida_de(["git", "-C", raiz, "status", "--porcelain"]) or "").splitlines())
         if cambios:
-            texto += f"   <span foreground='#e2c08d'>{plural(cambios, 'cambio')} sin commitear</span>"
+            texto += f"   <span foreground='{tono('#e2c08d')}'>{plural(cambios, 'cambio')} sin commitear</span>"
         self.lbl_rama.set_markup(texto)
 
         remotos = set((git_ok(raiz, "remote") or "").split())
@@ -3638,7 +3746,7 @@ class Explorador:
         etiqueta.set_ellipsize(Pango.EllipsizeMode.MIDDLE)
         esc = GLib.markup_escape_text(nombre)
         if actual:
-            etiqueta.set_markup(f"<span foreground='#539bf5'><b>● {esc}</b></span>")
+            etiqueta.set_markup(f"<span foreground='{tono('#539bf5')}'><b>● {esc}</b></span>")
         else:
             etiqueta.set_markup(f"<span alpha='70%'>{esc}</span>" if remota else f"  {esc}")
         tiempo = Gtk.Label(label=cuando)
@@ -5571,7 +5679,7 @@ document.addEventListener('selectionchange',function(){post({t:'sel',s:String(wi
 if(window.Prism){try{Prism.highlightAll();}catch(e){}}
 ir();
 if(window.mermaid){try{
-  mermaid.initialize({startOnLoad:false,theme:'dark',securityLevel:'strict'});
+  mermaid.initialize({startOnLoad:false,theme:document.documentElement.dataset.modo==='claro'?'default':'dark',securityLevel:'strict'});
   mermaid.run({querySelector:'pre.mermaid'}).then(function(){ir();post({t:'mermaid',ok:true});},function(){ir();post({t:'mermaid',ok:false});});
 }catch(e){post({t:'mermaid',ok:false});}}
 post({t:'listo'});
@@ -5794,7 +5902,7 @@ class Notas:
         return False
 
     def aplicar_tema(self):
-        fondo = TEMAS[TEMA["actual"]]["notas"]
+        fondo = color_notas()
         pintar(self.texto, self.css_editor.replace("FONDO", fondo))
         if self.web:
             color = Gdk.RGBA()
@@ -5813,21 +5921,21 @@ class Notas:
         pintar(self.texto, self.css_editor.replace("FONDO", TEMAS[TEMA["actual"]]["notas"]))
         buf = self.texto.get_buffer()
         for nivel, escala in zip(range(1, 7), (1.45, 1.28, 1.15, 1.06, 1.0, 1.0)):
-            buf.create_tag(f"h{nivel}", weight=Pango.Weight.BOLD, scale=escala, foreground="#f3f3f8")
+            etiqueta_color(buf, f"h{nivel}", weight=Pango.Weight.BOLD, scale=escala, foreground="#f3f3f8")
         buf.create_tag("negrita", weight=Pango.Weight.BOLD)
         buf.create_tag("cursiva", style=Pango.Style.ITALIC)
         buf.create_tag("tachado", strikethrough=True)
-        buf.create_tag("resaltado", background="#4a3f1e")
-        buf.create_tag("codigo", foreground="#f5c2e7", background="#24252e")
-        buf.create_tag("bloque", foreground="#c6c8d1", paragraph_background="#202129")
-        buf.create_tag("enlace", foreground="#a48cf7")
-        buf.create_tag("url", foreground="#8ab4f8", underline=Pango.Underline.SINGLE)
-        buf.create_tag("etiqueta", foreground="#a48cf7")
-        buf.create_tag("marca", foreground="#a48cf7", weight=Pango.Weight.BOLD)
-        buf.create_tag("cita", foreground="#b8bac4", style=Pango.Style.ITALIC)
-        buf.create_tag("hecha", foreground="#7c7f8c", strikethrough=True)
-        buf.create_tag("tenue", foreground="#7c7f8c")
-        buf.create_tag("encontrado", background="#6b5414")
+        etiqueta_color(buf, "resaltado", background="#4a3f1e")
+        etiqueta_color(buf, "codigo", foreground="#f5c2e7", background="#24252e")
+        etiqueta_color(buf, "bloque", foreground="#c6c8d1", paragraph_background="#202129")
+        etiqueta_color(buf, "enlace", foreground="#a48cf7")
+        etiqueta_color(buf, "url", foreground="#8ab4f8", underline=Pango.Underline.SINGLE)
+        etiqueta_color(buf, "etiqueta", foreground="#a48cf7")
+        etiqueta_color(buf, "marca", foreground="#a48cf7", weight=Pango.Weight.BOLD)
+        etiqueta_color(buf, "cita", foreground="#b8bac4", style=Pango.Style.ITALIC)
+        etiqueta_color(buf, "hecha", foreground="#7c7f8c", strikethrough=True)
+        etiqueta_color(buf, "tenue", foreground="#7c7f8c")
+        etiqueta_color(buf, "encontrado", background="#6b5414")
         buf.connect("changed", self._al_cambiar)
         buf.connect("insert-text", self._al_insertar)
         buf.connect("delete-range", self._al_borrar)
@@ -5861,7 +5969,7 @@ class Notas:
         ajustes.set_enable_developer_extras(False)
         ajustes.set_enable_write_console_messages_to_stdout(False)
         fondo = Gdk.RGBA()
-        fondo.parse(TEMAS[TEMA["actual"]]["notas"])
+        fondo.parse(color_notas())
         self.web.set_background_color(fondo)
         self.web.connect("decide-policy", self._politica)
         self.web.connect("context-menu", self._menu_web)
@@ -6288,7 +6396,7 @@ class Notas:
         if md and md.usa_mermaid and "mermaid.min.js" in self.libs:
             scripts += f'<script src="{_attr(self.libs["mermaid.min.js"].as_uri())}"></script>'
         datos = f' data-ancla="{_attr(_slug(ancla) if ancla else "")}" data-frac="{round(frac, 5) if frac else ""}"'
-        return (f'<!doctype html><html><head><meta charset="utf-8"><style>{CSS_NOTA.replace("MONO", mono).replace("--fondo:#1b1b22", "--fondo:" + TEMAS[TEMA["actual"]]["notas"])}</style></head>'
+        return (f'<!doctype html><html data-modo="{MODO["actual"]}"><head><meta charset="utf-8"><style>{tono_css(CSS_NOTA.replace("MONO", mono).replace("--fondo:#1b1b22", "--fondo:" + TEMAS[TEMA["actual"]]["notas"]))}</style></head>'
                 f'<body{datos}><article><h1 class="titulo-nota">{_esc(titulo)}</h1>{cuerpo}</article>{pie}'
                 f"{scripts}<script>{JS_NOTA}</script></body></html>")
 
@@ -7067,7 +7175,7 @@ class Notas:
             t = Gtk.Label(xalign=0, wrap=True, lines=2, ellipsize=Pango.EllipsizeMode.END, max_width_chars=36)
             marcado = _esc(trozo)
             if palabra:
-                marcado = re.sub(re.escape(_esc(palabra)), lambda m: f'<span foreground="#e3b341"><b>{m.group(0)}</b></span>',
+                marcado = re.sub(re.escape(_esc(palabra)), lambda m: f'<span foreground="{tono("#e3b341")}"><b>{m.group(0)}</b></span>',
                                  marcado, flags=re.I)
             t.set_markup(marcado)
             t.get_style_context().add_class("info-git")
@@ -7745,11 +7853,11 @@ class VistaCommit:
         self.vista = Gtk.TextView(editable=False, cursor_visible=False, monospace=True, wrap_mode=Gtk.WrapMode.NONE,
                                   left_margin=4, top_margin=4, bottom_margin=4)
         buf = self.vista.get_buffer()
-        buf.create_tag("gutter", foreground="#6c7086")
-        buf.create_tag("mas", paragraph_background="#163521")
-        buf.create_tag("menos", paragraph_background="#3a1b20")
-        buf.create_tag("hunk", foreground="#89b4fa", paragraph_background="#1b2133")
-        buf.create_tag("info", foreground="#a6adc8", style=Pango.Style.ITALIC)
+        etiqueta_color(buf, "gutter", foreground="#6c7086")
+        etiqueta_color(buf, "mas", paragraph_background="#163521")
+        etiqueta_color(buf, "menos", paragraph_background="#3a1b20")
+        etiqueta_color(buf, "hunk", foreground="#89b4fa", paragraph_background="#1b2133")
+        etiqueta_color(buf, "info", foreground="#a6adc8", style=Pango.Style.ITALIC)
         desplazable = Gtk.ScrolledWindow()
         desplazable.get_style_context().add_class("diff")
         desplazable.add(self.vista)
@@ -7787,15 +7895,15 @@ class VistaCommit:
                 r = r[8:]
             if r == "HEAD":
                 continue
-            color = "#f9e2af" if r.startswith("tag: ") else "#89b4fa"
+            color = tono("#f9e2af" if r.startswith("tag: ") else "#89b4fa")
             chips.append(f"<span foreground='{color}'>{'🏷 ' + esc(r[5:]) if r.startswith('tag: ') else '⎇ ' + esc(r)}</span>")
         texto = f"<big><b>{esc(asunto)}</b></big>"
         if cuerpo.strip():
             texto += f"\n\n{esc(cuerpo.strip())}"
-        texto += (f"\n\n<span foreground='#9894ab'>{esc(autor)} &lt;{esc(correo)}&gt;  ·  {esc(fecha)} ({esc(hace)})  ·  "
+        texto += (f"\n\n<span foreground='{tono('#9894ab')}'>{esc(autor)} &lt;{esc(correo)}&gt;  ·  {esc(fecha)} ({esc(hace)})  ·  "
                   f"<tt>{esc(h)}</tt></span>")
         if len(self.info["padres"]) > 1:
-            texto += f"\n<span foreground='#9894ab'>Merge de {' y '.join(p[:7] for p in self.info['padres'])}</span>"
+            texto += f"\n<span foreground='{tono('#9894ab')}'>Merge de {' y '.join(p[:7] for p in self.info['padres'])}</span>"
         if chips:
             texto += "\n" + "   ".join(chips)
         self.lbl_info.set_markup(texto)
@@ -7815,7 +7923,7 @@ class VistaCommit:
             caja = Gtk.Box(spacing=8)
             caja.get_style_context().add_class("archivo-diff")
             estado = Gtk.Label()
-            estado.set_markup(f"<tt><b><span foreground='{COLORES_ESTADO.get(a['estado'], '#cdd6f4')}'>{a['estado']}</span></b></tt>")
+            estado.set_markup(f"<tt><b><span foreground='{tono(COLORES_ESTADO.get(a['estado'], '#cdd6f4'))}'>{a['estado']}</span></b></tt>")
             carpeta, nombre = os.path.split(a["ruta"])
             textos = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
             textos.pack_start(Gtk.Label(label=nombre, xalign=0, ellipsize=Pango.EllipsizeMode.END), False, False, 0)
@@ -7825,7 +7933,7 @@ class VistaCommit:
                 textos.pack_start(d, False, False, 0)
             cifras = Gtk.Label()
             cifras.set_markup("<small>binario</small>" if a["mas"] == "-" else
-                              f"<small><span foreground='#a6e3a1'>+{a['mas']}</span> <span foreground='#f38ba8'>−{a['menos']}</span></small>")
+                              f"<small><span foreground='{tono('#a6e3a1')}'>+{a['mas']}</span> <span foreground='{tono('#f38ba8')}'>−{a['menos']}</span></small>")
             caja.pack_start(estado, False, False, 0)
             caja.pack_start(textos, True, True, 0)
             caja.pack_end(cifras, False, False, 0)
@@ -8064,7 +8172,7 @@ class AccionesGit:
         if entran:
             texto += f"\nLa rama avanza {plural(entran, 'commit')}."
         if subidos:
-            texto += (f"\n<span foreground='#f0883e'><b>{plural(subidos, 'commit')} ya está{'n' if subidos != 1 else ''} en el "
+            texto += (f"\n<span foreground='{tono('#f0883e')}'><b>{plural(subidos, 'commit')} ya está{'n' if subidos != 1 else ''} en el "
                       "remoto.</b> Para que el remoto quede igual habría que forzar el push (Orquesta no lo hace). "
                       "Si la rama es compartida, mejor usa Revert.</span>")
         mixto = Gtk.RadioButton(label="Conservar los cambios en la carpeta, sin marcar (recomendado)")
@@ -8261,10 +8369,11 @@ class Orquesta(Gtk.Application):
         escribir_hooks()
         escribir_hooks_gemini()
         threading.Thread(target=entorno_interactivo, daemon=True).start()
-        Gtk.Settings.get_default().set_property("gtk-application-prefer-dark-theme", True)
-        estilo = Gtk.CssProvider()
-        estilo.load_from_data(CSS)
-        Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), estilo, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+        MODO["actual"] = "claro" if leer_json(SESION, {}).get("ventana", {}).get("modo") == "claro" else "oscuro"
+        poner_variante_gtk(MODO["actual"] == "claro")
+        self.estilo = Gtk.CssProvider()
+        self.estilo.load_from_data(tono_css(CSS))
+        Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), self.estilo, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
 
         sesion = leer_json(SESION, {})
         ventana = sesion.get("ventana", {})
@@ -8347,6 +8456,9 @@ class Orquesta(Gtk.Application):
                                  self.notas.poner_modo(self.notas.modo_previo if b.get_active() else "oculto"))
         self.cabecera.pack_start(self.boton_notas)
         self.cabecera.pack_end(self._menu_principal())
+        self.boton_modo = Gtk.Button()
+        self.boton_modo.connect("clicked", lambda *_: self.alternar_modo())
+        self.cabecera.pack_end(self.boton_modo)
         win.set_titlebar(self.cabecera)
 
         self.division = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL)
@@ -8439,6 +8551,18 @@ class Orquesta(Gtk.Application):
         menu.show_all()
         return Gtk.MenuButton(popup=menu, image=Gtk.Image.new_from_icon_name("open-menu-symbolic", Gtk.IconSize.BUTTON))
 
+    def alternar_modo(self):
+        """Claro ↔ oscuro, al momento: estilos, terminales, diffs, grafo y notas."""
+        MODO["actual"] = "claro" if MODO["actual"] == "oscuro" else "oscuro"
+        self.aplicar_tema(TEMA["actual"])
+        # lo que arma sus colores al dibujarse se vuelve a dibujar
+        if self.explorador.visible:
+            self.explorador.actualizar()
+        for p in self.todos():
+            p.refrescar_fila()
+            if p.revisor and p.abierto:
+                p.revisor.actualizar()
+
     # --- agentes ---
     def poner_agente_defecto(self, clave):
         """El agente de los proyectos que no eligieron uno (cada proyecto puede tener el suyo en su botón ▾)."""
@@ -8481,13 +8605,21 @@ class Orquesta(Gtk.Application):
         TEMA["actual"] = nombre if nombre in TEMAS else "rustico"
         brisa = TEMA["actual"] == "brisa"
         pantalla = Gdk.Screen.get_default()
+        poner_variante_gtk(MODO["actual"] == "claro")
+        self.estilo.load_from_data(tono_css(CSS))
         if brisa and not getattr(self, "proveedor_tema", None):
             self.proveedor_tema = Gtk.CssProvider()
-            self.proveedor_tema.load_from_data(CSS_BRISA)
             Gtk.StyleContext.add_provider_for_screen(pantalla, self.proveedor_tema, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 1)
         elif not brisa and getattr(self, "proveedor_tema", None):
             Gtk.StyleContext.remove_provider_for_screen(pantalla, self.proveedor_tema)
             self.proveedor_tema = None
+        if brisa:
+            self.proveedor_tema.load_from_data(tono_css(CSS_BRISA))
+        recolorear_etiquetas()
+        claro = MODO["actual"] == "claro"
+        self.boton_modo.set_image(Gtk.Image.new_from_icon_name(
+            "weather-clear-night-symbolic" if claro else "weather-clear-symbolic", Gtk.IconSize.BUTTON))
+        self.boton_modo.set_tooltip_text("Pasar a modo oscuro" if claro else "Pasar a modo claro")
         ctx = self.win.get_style_context()
         (ctx.add_class if brisa else ctx.remove_class)("brisa")
         self.lbl_boton_notas.set_visible(not brisa)
@@ -9159,6 +9291,7 @@ class Orquesta(Gtk.Application):
     # --- sesión ---
     def estado_sesion(self):
         ventana = {"escala": round(self.escala, 3), "barra": self.division.get_position(), "tema": TEMA["actual"],
+                   "modo": MODO["actual"],
                    "agente": AGENTE["defecto"],
                    "maximizada": self.win.is_maximized(),
                    "explorador": {"visible": self.explorador.visible, "pagina": self.explorador.paginas.get_visible_child_name(),
