@@ -16,18 +16,23 @@ Datos en ~/.config/orquesta/ (o $ORQUESTA_DIR):
   eventos/         lo que reporta cada Claude (trabajando, te espera, pide permiso)
 Las carpetas de las tareas van en ~/orquesta-tareas/<proyecto>/<tarea> (o $ORQUESTA_TAREAS).
 """
+import datetime
+import functools
 import json
 import os
 import re
 import shlex
 import shutil
 import signal
+import struct
 import subprocess
 import sys
 import threading
 import time
 import uuid
+from html import escape as html_escape
 from pathlib import Path
+from urllib.parse import parse_qs, quote, unquote, urlencode
 
 HOME = Path.home()
 DIR = Path(os.environ.get("ORQUESTA_DIR") or HOME / ".config" / "orquesta")
@@ -82,6 +87,16 @@ gi.require_version("Vte", "2.91")
 from gi.repository import Gdk, Gio, GLib, Gtk, Pango, Vte  # noqa: E402
 import cairo  # noqa: E402
 
+try:   # WebKitGTK para ver las notas con formato (si no está, las notas se abren para editar)
+    gi.require_version("WebKit2", "4.1")
+    from gi.repository import WebKit2  # noqa: E402
+except (ValueError, ImportError):
+    try:
+        gi.require_version("WebKit2", "4.0")
+        from gi.repository import WebKit2  # noqa: E402
+    except (ValueError, ImportError):
+        WebKit2 = None
+
 # Lo que viaja al arrastrar una fila de la lista de proyectos (solo dentro de la app)
 OBJETIVO_ARRASTRE = Gtk.TargetEntry.new("ORQUESTA_FILA", Gtk.TargetFlags.SAME_APP, 0)
 
@@ -134,6 +149,8 @@ CSS = b"""
 .barra-busqueda button { padding: 2px 6px; min-height: 0; }
 .zona-commit { border-top: 1px solid alpha(@theme_fg_color, 0.12); }
 .zona-commit button { padding: 2px 8px; }
+.lateral-notas { border-right: 1px solid alpha(@theme_fg_color, 0.08); }
+.notas { background: #1b1b22; }
 """
 
 COLORES_PROYECTO = [("Rojo", "#e5534b"), ("Naranja", "#f0883e"), ("Amarillo", "#e3b341"), ("Verde", "#57ab5a"),
@@ -3139,6 +3156,3914 @@ class Explorador:
 # La aplicación
 # ---------------------------------------------------------------------------
 
+# ---------------------------------------------------------------------------
+# Notas: tu vault de Obsidian adentro de Orquesta. Se leen con formato, como en
+# Obsidian, y se editan; lo que cambias se guarda solo en el mismo .md.
+# ---------------------------------------------------------------------------
+
+CACHE = Path(os.environ.get("XDG_CACHE_HOME") or HOME / ".cache") / "orquesta"
+OBSIDIAN_CONFIG = Path(os.environ.get("XDG_CONFIG_HOME") or HOME / ".config") / "obsidian"
+EXT_IMAGEN = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".bmp", ".avif"}
+EXT_VIDEO = {".mp4", ".webm", ".mov", ".ogv"}
+EXT_AUDIO = {".mp3", ".wav", ".ogg", ".m4a", ".flac", ".opus"}
+RE_WIKI = re.compile(r"!?\[\[([^\[\]]+?)\]\]")
+RE_MDLINK = re.compile(r"\[[^\]]*\]\(\s*<?([^)>\s]+?\.md)(?:#[^)\s>]*)?>?\s*\)", re.I)
+RE_TAG = re.compile(r"(?:(?<=\s)|^)#([\w/-]*[^\W\d_][\w/-]*)", re.M)
+RE_CERCADO = re.compile(r"^ *(`{3,}|~{3,}).*?(?:^ *\1|\Z)", re.S | re.M)
+RE_CODIGO_LINEA = re.compile(r"`[^`\n]*`")
+RE_ITEM = re.compile(r"^( *)([-*+]|\d{1,9}[.)])( +|$)(.*)$")
+RE_HR = re.compile(r"^ {0,3}([-*_])( *\1){2,} *$")
+RE_TITULO = re.compile(r"^ {0,3}(#{1,6})(?: +(.*?))?(?: +#+)? *$")
+RE_VALLA = re.compile(r"^( *)(`{3,}|~{3,})(.*)$")
+RE_DELIM = re.compile(r"^ *\|? *:?-+ *:?(?: *\| *:?-+ *:?)* *\|? *$")
+RE_EMBEBIDO_SOLO = re.compile(r"^ *!\[\[([^\[\]]+)\]\] *$")
+RE_WIKI_PARTES = re.compile(r"(!?\[\[)((?:[^\[\]|#\n\\]|\\(?!\|))*)((?:#[^\[\]|\n]*)?)((?:\\?\|[^\[\]\n]*)?)(\]\])")
+RE_MDLINK_PARTES = re.compile(r"(\[[^\]\n]*\]\(\s*)(<?)([^)>\n]+?\.md)(#[^)\s>]*)?(>?)(\s*\))", re.I)
+RE_CODIGO_TODO = re.compile(r"^ *(`{3,}|~{3,}).*?(?:^ *\1|\Z)|`[^`\n]*`", re.S | re.M)
+RE_TAREA = re.compile(r"^(?:\s*>)*\s*(?:[-*+]|\d+[.)])\s+\[(.)\](?:\s+(.*))?$")
+PERMITIDAS = set("a abbr b big blockquote br center code del details div em figcaption figure font h1 h2 h3 h4 h5 h6 "
+                 "hr i img ins kbd li mark ol p pre s small span strong sub summary sup table tbody td th thead tr u "
+                 "ul".split())
+ATRIBUTOS = set("align alt border color colspan height href open rowspan src style title width".split())
+CALLOUTS = {}
+for _nombres, _icono, _color in [
+        ("note", "✎", "#539bf5"), ("abstract summary tldr", "☰", "#39c5cf"), ("info", "ℹ", "#539bf5"),
+        ("todo", "☑", "#539bf5"), ("tip hint important", "🔥", "#39c5cf"), ("success check done", "✔", "#57ab5a"),
+        ("question help faq", "?", "#e3b341"), ("warning caution attention", "⚠", "#f0883e"),
+        ("failure fail missing", "✘", "#e5534b"), ("danger error", "⚡", "#e5534b"), ("bug", "🐞", "#e5534b"),
+        ("example", "☷", "#986ee2"), ("quote cite", "❝", "#8b949e")]:
+    for _n in _nombres.split():
+        CALLOUTS[_n] = (_icono, _color)
+
+
+def _esc(texto):
+    return html_escape(texto, quote=False)
+
+
+def _attr(texto):
+    return html_escape(str(texto), quote=True)
+
+
+def _sangria(linea):
+    return len(linea) - len(linea.lstrip(" "))
+
+
+def _slug(texto):
+    texto = re.sub(r"\[\[(?:[^\]|]*\|)?([^\]]*)\]\]", r"\1", texto)
+    texto = re.sub(r"[*_`=~]", "", texto).lower().strip()
+    texto = re.sub(r"[^\w\s-]", "", texto)
+    return re.sub(r"\s+", "-", texto)
+
+
+def leer_texto(ruta):
+    """El texto de un archivo tal cual (sin convertir los saltos de línea, para no cambiarlos al guardar)."""
+    with open(ruta, encoding="utf-8", errors="replace", newline="") as f:
+        return f.read()
+
+
+def escribir_texto(ruta, texto):
+    """Escribe sin dejar el archivo a medias si algo falla en el medio."""
+    tmp = os.path.join(os.path.dirname(ruta), f".{os.path.basename(ruta)}.orquesta-tmp")
+    with open(tmp, "w", encoding="utf-8", newline="") as f:
+        f.write(texto)
+    try:
+        shutil.copymode(ruta, tmp)
+    except OSError:
+        pass
+    os.replace(tmp, ruta)
+
+
+def fuera_de_codigo(texto, fn):
+    """Aplica fn sin tocar el código (``` … ``` o `…`): los enlaces de ejemplo no se cambian.
+    El código se reemplaza por marcas y se devuelve después, así [`código`](enlace.md) sigue siendo un enlace."""
+    guardado = []
+
+    def marcar(m):
+        guardado.append(m.group(0))
+        return f"{len(guardado) - 1}"
+
+    resultado = fn(RE_CODIGO_TODO.sub(marcar, texto))
+    return re.sub("(\\d+)", lambda m: guardado[int(m.group(1))], resultado)
+
+
+def reescribir_enlaces(texto, cambio):
+    """Cambia el destino de [[enlaces]] y [enlaces](x.md). cambio(destino, es_md) → destino nuevo o None.
+    Devuelve (texto nuevo, cuántos cambió)."""
+    cuenta = [0]
+
+    def wiki(m):
+        nuevo = cambio(m.group(2).strip(), False)
+        if nuevo is None or nuevo == m.group(2):
+            return m.group(0)
+        cuenta[0] += 1
+        return m.group(1) + nuevo + m.group(3) + m.group(4) + m.group(5)
+
+    def md(m):
+        nuevo = cambio(m.group(3), True)
+        if nuevo is None or nuevo == m.group(3):
+            return m.group(0)
+        cuenta[0] += 1
+        return m.group(1) + m.group(2) + nuevo + (m.group(4) or "") + m.group(5) + m.group(6)
+
+    nuevo = fuera_de_codigo(texto, lambda t: RE_MDLINK_PARTES.sub(md, RE_WIKI_PARTES.sub(wiki, t)))
+    return nuevo, cuenta[0]
+
+
+def url_md(rel, original):
+    """La ruta de un [enlace](…) con el mismo estilo que tenía (con %20 o con espacios)."""
+    return quote(rel, safe="/._-()") if "%" in original else rel
+
+
+def lineas_md(texto):
+    """[(número de línea en el archivo, texto)], con las tabulaciones como 4 espacios."""
+    return list(enumerate(texto.replace("\r", "").expandtabs(4).split("\n")))
+
+
+def frontmatter(lineas):
+    """Las propiedades (YAML simple) del principio de la nota → ([[clave, valor]], índice donde empieza el texto)."""
+    if not lineas or lineas[0][1].strip() != "---":
+        return [], 0
+    fin = next((k for k in range(1, len(lineas)) if lineas[k][1].strip() in ("---", "...")), None)
+    if fin is None:
+        return [], 0
+    props = []
+    for _, linea in lineas[1:fin]:
+        if not linea.strip() or linea.lstrip().startswith("#"):
+            continue
+        m = re.match(r"^([^\s:#-][^:]*?)\s*:(?:\s+(.*))?$", linea)
+        if m and not linea[0].isspace():
+            valor = (m.group(2) or "").strip()
+            if valor.startswith("[") and valor.endswith("]"):
+                valor = [x.strip().strip("'\"") for x in valor[1:-1].split(",") if x.strip()]
+            elif valor in ("|", ">", "|-", ">-", "|+", ">+"):
+                valor = ""
+            else:
+                valor = valor.strip("'\"")
+            props.append([m.group(1).strip().strip("'\""), valor])
+        elif props:
+            item = re.match(r"^\s*-\s*(.*)$", linea)
+            actual = props[-1][1]
+            if item and (isinstance(actual, list) or actual == ""):
+                if not isinstance(actual, list):
+                    props[-1][1] = actual = []
+                actual.append(item.group(1).strip().strip("'\""))
+            elif isinstance(actual, str):
+                props[-1][1] = (actual + " " + linea.strip()).strip()
+    return props, fin + 1
+
+
+def seccion(lineas, ancla):
+    """Solo la parte de la nota que va de un título (o un bloque ^id) en adelante, para ![[Nota#Título]]."""
+    if not ancla:
+        return lineas
+    if ancla.startswith("^"):
+        patron = re.compile(r"\s\^" + re.escape(ancla[1:]) + r"\s*$")
+        for k, (_, s) in enumerate(lineas):
+            if patron.search(s):
+                a = k
+                while a > 0 and lineas[a - 1][1].strip() and not RE_ITEM.match(lineas[a][1]):
+                    a -= 1
+                return lineas[a:k + 1]
+        return []
+    objetivo = _slug(ancla)
+    for k, (_, s) in enumerate(lineas):
+        m = RE_TITULO.match(s)
+        if m and _slug(m.group(2) or "") == objetivo:
+            nivel, j = len(m.group(1)), k + 1
+            while j < len(lineas):
+                m2 = RE_TITULO.match(lineas[j][1])
+                if m2 and len(m2.group(1)) <= nivel:
+                    break
+                j += 1
+            return lineas[k:j]
+    return []
+
+
+def momento(formato, t):
+    """Fechas con el formato de Obsidian (moment.js): YYYY-MM-DD, HH:mm, dddd…"""
+    tokens = {"YYYY": "%Y", "YY": "%y", "MMMM": "%B", "MMM": "%b", "MM": "%m", "DD": "%d", "dddd": "%A",
+              "ddd": "%a", "HH": "%H", "hh": "%I", "mm": "%M", "ss": "%S", "A": "%p"}
+    partes = re.split(r"(YYYY|YY|MMMM|MMM|MM|M|DD|D|dddd|ddd|HH|H|hh|mm|ss|A)", formato)
+    salida = []
+    for p in partes:
+        if p in tokens:
+            salida.append(time.strftime(tokens[p], t))
+        elif p == "M":
+            salida.append(str(t.tm_mon))
+        elif p == "D":
+            salida.append(str(t.tm_mday))
+        elif p == "H":
+            salida.append(str(t.tm_hour))
+        else:
+            salida.append(p)
+    return "".join(salida)
+
+
+def vaults_obsidian():
+    """Las bóvedas que conoce Obsidian: la abierta (o la última que usaste) primero."""
+    datos = leer_json(OBSIDIAN_CONFIG / "obsidian.json", {})
+    vaults = sorted(datos.get("vaults", {}).values(), key=lambda v: (not v.get("open"), -v.get("ts", 0)))
+    return [v["path"] for v in vaults if os.path.isdir(v.get("path", ""))]
+
+
+def bibliotecas_obsidian():
+    """Mermaid (diagramas) y Prism (colores del código) vienen dentro de Obsidian: se copian una vez a ~/.cache."""
+    destino = CACHE / "obsidian"
+    candidatos = list(OBSIDIAN_CONFIG.glob("obsidian-*.asar")) + [
+        Path(p) for p in ("/opt/Obsidian/resources/obsidian.asar", "/usr/lib/obsidian/resources/obsidian.asar",
+                          "/usr/share/obsidian/resources/obsidian.asar", "/snap/obsidian/current/resources/obsidian.asar")]
+    # Las actualizaciones de Obsidian no siempre traen todo (la 1.15 ya no trae mermaid aparte):
+    # cada biblioteca sale del paquete más nuevo que la tenga.
+    candidatos = sorted((c for c in candidatos if c.is_file()), key=lambda c: c.stat().st_mtime, reverse=True)
+    hallados = {n: destino / n for n in ("mermaid.min.js", "prism.min.js") if (destino / n).exists()}
+    faltan = {"mermaid.min.js", "prism.min.js"}
+    for asar in candidatos:
+        try:
+            with open(asar, "rb") as f:
+                _, tam, _, largo = struct.unpack("<4I", f.read(16))
+                libs = json.loads(f.read(largo)).get("files", {}).get("lib", {}).get("files", {})
+                for nombre in sorted(faltan):
+                    info, archivo = libs.get(nombre), destino / nombre
+                    if not info or "offset" not in info:
+                        continue
+                    if not archivo.exists() or archivo.stat().st_mtime < asar.stat().st_mtime:
+                        f.seek(8 + tam + int(info["offset"]))
+                        destino.mkdir(parents=True, exist_ok=True)
+                        tmp = archivo.with_suffix(".tmp")
+                        tmp.write_bytes(f.read(int(info["size"])))
+                        tmp.replace(archivo)
+                    hallados[nombre] = archivo
+                    faltan.discard(nombre)
+        except (OSError, ValueError, KeyError, struct.error):
+            continue
+        if not faltan:
+            break
+    return hallados
+
+
+class Indice:
+    """Una foto del vault: qué notas y adjuntos hay, y quién enlaza a quién."""
+
+    def __init__(self, notas=None, otros=(), carpetas=()):
+        self.notas = notas or {}
+        self.otros, self.carpetas = list(otros), list(carpetas)
+        self.firma = hash((tuple(sorted(self.notas)), tuple(self.otros), tuple(self.carpetas)))
+        self.por_nombre, self.por_ruta, self.sufijos, self.alias = {}, {}, {}, {}
+        self.adjuntos, self.sufijos_adj = {}, {}
+        for rel, info in self.notas.items():
+            sin = rel[:-3].lower()
+            self.por_nombre.setdefault(os.path.basename(sin), []).append(rel)
+            self.por_ruta[sin] = rel
+            for k in range(1, sin.count("/") + 1):
+                self.sufijos.setdefault(sin.split("/", k)[k], []).append(rel)
+            for a in info["alias"]:
+                self.alias.setdefault(a.lower(), rel)
+        for rel in self.otros:
+            bajo = rel.lower()
+            self.adjuntos.setdefault(os.path.basename(bajo), []).append(rel)
+            self.sufijos_adj.setdefault(bajo, []).append(rel)
+            for k in range(1, bajo.count("/") + 1):
+                self.sufijos_adj.setdefault(bajo.split("/", k)[k], []).append(rel)
+        self.entrantes = {}
+        for rel, info in self.notas.items():
+            for destino in info["enlaces"]:
+                d = self.resolver(destino, rel)
+                if d and d != rel:
+                    self.entrantes.setdefault(d, set()).add(rel)
+
+    @staticmethod
+    def _cercana(candidatas, desde):
+        if len(candidatas) <= 1:
+            return candidatas[0] if candidatas else None
+        carpeta = os.path.dirname(desde or "")
+        return min(candidatas, key=lambda r: (os.path.dirname(r) != carpeta, r.count("/"), r))
+
+    def resolver(self, destino, desde=None):
+        """[[destino]] → la nota a la que apunta (como Obsidian: por ruta, por nombre o por alias), o None."""
+        destino = destino.replace("\\|", "|").split("|")[0].split("#")[0].strip()
+        if not destino:
+            return None
+        clave = destino.lower()
+        if clave.endswith(".md"):
+            clave = clave[:-3]
+        if clave.startswith("/"):
+            return self.por_ruta.get(clave.lstrip("/"))
+        if "/" in clave:
+            candidatas = [self.por_ruta[clave]] if clave in self.por_ruta else self.sufijos.get(clave, [])
+        else:
+            candidatas = self.por_nombre.get(clave) or ([self.alias[clave]] if clave in self.alias else [])
+        return self._cercana(candidatas, desde)
+
+    def adjunto(self, destino, desde=None):
+        clave = destino.split("|")[0].split("#")[0].strip().lower().lstrip("/")
+        if not clave:
+            return None
+        return self._cercana(self.sufijos_adj.get(clave, []) if "/" in clave else self.adjuntos.get(clave, []), desde)
+
+    def con_etiqueta(self, etiqueta):
+        etiqueta = etiqueta.lower().lstrip("#")
+        return [r for r, n in self.notas.items() if any(t == etiqueta or t.startswith(etiqueta + "/") for t in n["tags"])]
+
+
+class Boveda:
+    """Un vault de Obsidian: una carpeta con notas .md (las carpetas que empiezan con punto no cuentan)."""
+    SALTEAR = {"node_modules", "__pycache__"}
+
+    def __init__(self, raiz):
+        self.raiz = os.path.realpath(raiz)
+        self.nombre = os.path.basename(self.raiz)
+        self.i = Indice()
+        self.config = leer_json(os.path.join(self.raiz, ".obsidian", "app.json"), {})
+
+    def ruta(self, rel):
+        return os.path.join(self.raiz, rel)
+
+    def refrescar(self, rel):
+        """Vuelve a leer una nota que acabamos de escribir (sus propiedades y tareas, para Dataview)."""
+        try:
+            self.i.notas[rel] = self._leer(rel, os.stat(self.ruta(rel)).st_mtime)
+        except OSError:
+            return
+        getattr(self.i, "paginas_dv", {}).pop(rel, None)
+
+    def rel_de(self, ruta):
+        """La ruta relativa al vault, o None si el archivo está afuera."""
+        ruta = os.path.realpath(ruta)
+        return os.path.relpath(ruta, self.raiz) if ruta.startswith(self.raiz + os.sep) else None
+
+    def escanear(self):
+        """Recorre el vault (se llama desde un hilo). Solo vuelve a leer las notas que cambiaron."""
+        notas, otros, carpetas = {}, [], []
+        previas = self.i.notas
+        for raiz, dirs, archivos in os.walk(self.raiz):
+            dirs[:] = [d for d in dirs if not d.startswith(".") and d not in self.SALTEAR]
+            rel_dir = os.path.relpath(raiz, self.raiz)
+            rel_dir = "" if rel_dir == "." else rel_dir
+            if rel_dir:
+                carpetas.append(rel_dir)
+            for nombre in archivos:
+                if nombre.startswith("."):
+                    continue
+                rel = os.path.join(rel_dir, nombre)
+                if nombre.lower().endswith(".md"):
+                    try:
+                        mtime = os.stat(os.path.join(raiz, nombre)).st_mtime
+                    except OSError:
+                        continue
+                    previa = previas.get(rel)
+                    notas[rel] = previa if previa and previa["mtime"] == mtime else self._leer(rel, mtime)
+                else:
+                    otros.append(rel)
+        return Indice(notas, otros, carpetas)
+
+    def _leer(self, rel, mtime):
+        try:
+            texto = leer_texto(self.ruta(rel))[:3_000_000]
+        except OSError:
+            texto = ""
+        originales = frontmatter(lineas_md(texto[:20000]))[0]
+        props = dict((k.lower(), v) for k, v in originales)
+        alias = props.get("aliases") or props.get("alias") or []
+        etiquetas = props.get("tags") or props.get("tag") or []
+        alias = [alias] if isinstance(alias, str) else alias
+        etiquetas = re.split(r"[,\s]+", etiquetas) if isinstance(etiquetas, str) else etiquetas
+        limpio = RE_CODIGO_LINEA.sub("", RE_CERCADO.sub("", texto))
+        enlaces = {m.group(1) for m in RE_WIKI.finditer(limpio)}
+        base = os.path.dirname(rel)
+        for m in RE_MDLINK.finditer(limpio):
+            url = unquote(m.group(1))
+            if re.match(r"^[a-z][a-z0-9+.-]*:", url, re.I):
+                continue
+            relativa = os.path.normpath(os.path.join(base, url))
+            enlaces.add("/" + (relativa if os.path.exists(self.ruta(relativa)) else os.path.normpath(url).lstrip("/")))
+        tags = {str(t).lower().lstrip("#") for t in etiquetas if t} | {m.group(1).lower() for m in RE_TAG.finditer(limpio)}
+        # Las tareas (- [ ] …) con su número de línea, para las consultas TASK de Dataview
+        tareas, valla = [], None
+        for n, linea in enumerate(texto.replace("\r", "").split("\n")):
+            m = RE_VALLA.match(linea)
+            if m:
+                valla = None if valla and m.group(2).startswith(valla) else (valla or m.group(2)[:3])
+                continue
+            if not valla:
+                m = RE_TAREA.match(linea)
+                if m:
+                    tareas.append((n, m.group(1), (m.group(2) or "").strip()))
+        return {"mtime": mtime, "enlaces": enlaces, "tags": tags, "alias": [str(a) for a in alias if a],
+                "props": originales, "tareas": tareas}
+
+
+class Markdown:
+    """Pasa una nota de Obsidian a HTML: propiedades, callouts, tareas, tablas, [[enlaces]], embebidos, mermaid…"""
+
+    def __init__(self, boveda, rel, padre=None):
+        self.b, self.rel = boveda, rel
+        self.prof = padre.prof + 1 if padre else 0
+        self.tope = padre.tope if padre else self
+        self.codigos = padre.codigos if padre else []
+        self.slugs = {}
+        self.usa_mermaid = self.usa_codigo = False
+        self.titulos = []   # (nivel, texto, id) de los títulos de la nota, para el esquema
+
+    # --- bloques ---
+    def documento(self, texto):
+        lineas = lineas_md(texto)
+        props, inicio = frontmatter(lineas)
+        return self._propiedades(props) + self.bloques(lineas[inicio:])
+
+    def bloques(self, L):
+        out, i = [], 0
+        while i < len(L):
+            s = L[i][1]
+            t = s.strip()
+            if not t:
+                i += 1
+                continue
+            m = RE_VALLA.match(s)
+            if m:
+                sangria, valla, info = len(m.group(1)), m.group(2), m.group(3).strip()
+                cierre = re.compile(r"^ *" + re.escape(valla[0]) + "{" + str(len(valla)) + r",} *$")
+                j, cuerpo = i + 1, []
+                while j < len(L) and not cierre.match(L[j][1]):
+                    linea = L[j][1]
+                    cuerpo.append(linea[min(sangria, _sangria(linea)):])
+                    j += 1
+                out.append(self._codigo(info.split()[0] if info else "", "\n".join(cuerpo)))
+                i = j + 1
+                continue
+            if t.startswith("%%"):
+                if len(t) >= 4 and t.endswith("%%"):
+                    i += 1
+                    continue
+                j = i + 1
+                while j < len(L) and "%%" not in L[j][1]:
+                    j += 1
+                i = j + 1
+                continue
+            if t.startswith("$$"):
+                j = i
+                if not (len(t) > 4 and t.endswith("$$")):
+                    j = i + 1
+                    while j < len(L) and "$$" not in L[j][1]:
+                        j += 1
+                out.append('<div class="math">' + _esc("\n".join(x[1] for x in L[i:j + 1])) + "</div>")
+                i = j + 1
+                continue
+            m = RE_TITULO.match(s)
+            if m:
+                out.append(self._encabezado(len(m.group(1)), m.group(2) or ""))
+                i += 1
+                continue
+            if RE_HR.match(s):
+                out.append("<hr>")
+                i += 1
+                continue
+            if t.startswith(">"):
+                j, dentro = i, []
+                while j < len(L) and L[j][1].strip().startswith(">"):
+                    dentro.append((L[j][0], re.sub(r"^ *> ?", "", L[j][1])))
+                    j += 1
+                out.append(self._cita(dentro))
+                i = j
+                continue
+            if self._es_tabla(L, i):
+                j = i + 2
+                while j < len(L) and "|" in L[j][1] and L[j][1].strip():
+                    j += 1
+                out.append(self._tabla(L[i:j]))
+                i = j
+                continue
+            if RE_ITEM.match(s):
+                j = self._fin_lista(L, i)
+                out.append(self._lista(L[i:j]))
+                i = j
+                continue
+            m = RE_EMBEBIDO_SOLO.match(s)
+            if m:
+                out.append(self._incrustar(m.group(1), bloque=True))
+                i += 1
+                continue
+            if re.match(r"^ *<(div|table|details|center|p|figure|img)\b", s, re.I):
+                j = i
+                while j < len(L) and L[j][1].strip():
+                    j += 1
+                out.append(self.inline("\n".join(x[1] for x in L[i:j])))
+                i = j
+                continue
+            # Párrafo. Como en Obsidian, un salto de línea simple se respeta.
+            j, partes, nivel = i, [], 0
+            while j < len(L) and L[j][1].strip() and (j == i or not self._corta_parrafo(L, j)):
+                partes.append(L[j][1].strip())
+                j += 1
+                if j < len(L) and re.match(r"^ {0,3}(={2,}|-{2,}) *$", L[j][1]):
+                    nivel = 1 if "=" in L[j][1] else 2
+                    j += 1
+                    break
+            if nivel:
+                out.append(self._encabezado(nivel, " ".join(partes)))
+            else:
+                out.append("<p>" + "<br>\n".join(self.inline(p) for p in partes) + "</p>")
+            i = j
+        return "\n".join(out)
+
+    @staticmethod
+    def _es_tabla(L, i):
+        return ("|" in L[i][1] and i + 1 < len(L) and "|" in L[i + 1][1] and "-" in L[i + 1][1]
+                and bool(RE_DELIM.match(L[i + 1][1])))
+
+    def _corta_parrafo(self, L, j):
+        s = L[j][1]
+        if RE_VALLA.match(s) or RE_TITULO.match(s) or RE_HR.match(s) or s.strip().startswith((">", "$$", "%%")):
+            return True
+        m = RE_ITEM.match(s)
+        if m and m.group(4).strip():
+            return True
+        return bool(RE_EMBEBIDO_SOLO.match(s)) or self._es_tabla(L, j)
+
+    def _encabezado(self, nivel, texto):
+        texto = re.sub(r" +\^[\w-]+$", "", texto.strip())
+        base = _slug(texto) or "seccion"
+        k = self.tope.slugs.get(base, 0)
+        self.tope.slugs[base] = k + 1
+        ident = base if not k else f"{base}-{k}"
+        if self.prof == 0:
+            self.titulos.append((nivel, re.sub(r"[*_`=~]|\[\[(?:[^\]|]*\|)?|\]\]", "", texto), ident))
+        return f'<h{nivel} id="{_attr(ident)}">{self.inline(texto)}</h{nivel}>'
+
+    def _codigo(self, lenguaje, codigo):
+        lenguaje = lenguaje.lower()
+        if lenguaje == "mermaid":
+            self.tope.usa_mermaid = True
+            return f'<pre class="mermaid">{_esc(codigo)}</pre>'
+        if lenguaje == "dataview":
+            return Dataview(self).html(codigo)
+        if lenguaje in ("dataviewjs", "tasks", "query", "base", "bases"):
+            return (f'<div class="consulta"><div class="nota-consulta">Consulta de {_esc(lenguaje)}: el resultado se ve en '
+                    f'Obsidian</div><pre><code>{_esc(codigo)}</code></pre></div>')
+        self.tope.usa_codigo = True
+        self.codigos.append(codigo)
+        clase = f' class="language-{_attr(lenguaje)}"' if lenguaje else ""
+        etiqueta = f'<span class="lang">{_esc(lenguaje)}</span>' if lenguaje else ""
+        return (f'<pre class="codigo">{etiqueta}<a class="copiar" href="orq:copiar?i={len(self.codigos) - 1}">copiar</a>'
+                f'<code{clase}>{_esc(codigo)}</code></pre>')
+
+    def _cita(self, dentro):
+        m = re.match(r"^ *\[!([\w-]+)\]([+-]?) *(.*)$", dentro[0][1])
+        if not m:
+            return "<blockquote>" + self.bloques(dentro) + "</blockquote>"
+        tipo = m.group(1).lower()
+        icono, color = CALLOUTS.get(tipo, CALLOUTS["note"])
+        titulo = self.inline(m.group(3).strip()) if m.group(3).strip() else _esc(tipo.capitalize())
+        cuerpo = self.bloques(dentro[1:])
+        r, g, b = (int(color[k:k + 2], 16) for k in (1, 3, 5))
+        estilo = f"--c:{color};--cf:rgba({r},{g},{b},.09)"
+        cabeza = f'<span class="ico">{icono}</span>{titulo}'
+        if m.group(2):
+            abierto = " open" if m.group(2) == "+" else ""
+            return (f'<details class="callout" style="{estilo}"{abierto}><summary class="titulo">{cabeza}</summary>'
+                    f'<div class="cuerpo">{cuerpo}</div></details>')
+        return f'<div class="callout" style="{estilo}"><div class="titulo">{cabeza}</div><div class="cuerpo">{cuerpo}</div></div>'
+
+    def _tabla(self, L):
+        def celdas(s):
+            s = s.strip()
+            if s.startswith("|"):
+                s = s[1:]
+            if s.endswith("|") and not s.endswith("\\|"):
+                s = s[:-1]
+            return [c.strip() for c in re.split(r"(?<!\\)\|", s)]
+
+        cabeza = celdas(L[0][1])
+        alineado = []
+        for d in celdas(L[1][1]):
+            alineado.append("center" if d.startswith(":") and d.endswith(":") else
+                            "right" if d.endswith(":") else "left" if d.startswith(":") else "")
+
+        def fila(cs, et):
+            cs = (cs + [""] * len(cabeza))[:len(cabeza)]
+            out = []
+            for k, c in enumerate(cs):
+                estilo = f' style="text-align:{alineado[k]}"' if k < len(alineado) and alineado[k] else ""
+                out.append(f"<{et}{estilo}>{self.inline(c)}</{et}>")
+            return "<tr>" + "".join(out) + "</tr>"
+
+        cuerpo = "".join(fila(celdas(s), "td") for _, s in L[2:])
+        return f'<div class="tabla"><table><thead>{fila(cabeza, "th")}</thead><tbody>{cuerpo}</tbody></table></div>'
+
+    def _fin_lista(self, L, i):
+        base = _sangria(L[i][1])
+        ordenada = RE_ITEM.match(L[i][1]).group(2)[0].isdigit()
+        j = i + 1
+        while j < len(L):
+            s = L[j][1]
+            m = RE_ITEM.match(s)
+            if m and _sangria(s) <= base + 1 and m.group(2)[0].isdigit() != ordenada:
+                break    # de viñetas a números (o al revés): empieza otra lista
+            if not s.strip():
+                k = j + 1
+                while k < len(L) and not L[k][1].strip():
+                    k += 1
+                if k < len(L) and (_sangria(L[k][1]) > base or (RE_ITEM.match(L[k][1]) and _sangria(L[k][1]) >= base)):
+                    j = k
+                    continue
+                break
+            if _sangria(s) > base or (RE_ITEM.match(s) and _sangria(s) >= base):
+                j += 1
+                continue
+            if L[j - 1][1].strip() and not self._corta_parrafo(L, j):
+                j += 1   # continuación "perezosa" del ítem anterior
+                continue
+            break
+        return j
+
+    def _lista(self, L):
+        base = _sangria(L[0][1])
+        primera = RE_ITEM.match(L[0][1])
+        ordenada = primera.group(2)[0].isdigit()
+        items = []
+        for n, s in L:
+            m = RE_ITEM.match(s)
+            if m and _sangria(s) <= base + 1:
+                espacios = len(m.group(3))
+                desplaz = len(m.group(1)) + len(m.group(2)) + (espacios if 0 < espacios <= 4 else 1)
+                items.append([n, m.group(4), [], desplaz])
+            elif items:
+                items[-1][2].append((n, s))
+        suelta = any(not s.strip() for it in items for _, s in it[2])
+        partes = []
+        for n, texto, resto, desplaz in items:
+            resto = [(k, s[min(desplaz, _sangria(s)):]) for k, s in resto]
+            # El primer párrafo del ítem va en línea; lo demás (sublistas, código…) como bloques
+            cabeza = [texto]
+            while resto and resto[0][1].strip() and not RE_ITEM.match(resto[0][1]) and not self._corta_parrafo(resto, 0):
+                cabeza.append(resto.pop(0)[1].strip())
+            clase = caja = ""
+            m = re.match(r"^\[(.)\](?: +(.*))?$", cabeza[0])
+            if m:
+                marca = m.group(1)
+                hecha = marca in "xX"
+                cabeza[0] = m.group(2) or ""
+                clase = ' class="tarea hecha"' if hecha else ' class="tarea"'
+                href = "orq:tarea?" + urlencode({"r": self.rel, "l": n})
+                simbolo = "✓" if hecha else ("" if marca == " " else _esc(marca))
+                caja = (f'<a class="caja{" hecha" if hecha else ""}" href="{_attr(href)}" '
+                        f'title="Marcar / desmarcar">{simbolo}</a>')
+            interior = "<br>\n".join(self.inline(c) for c in cabeza)
+            debajo = self.bloques(resto) if any(s.strip() for _, s in resto) else ""
+            partes.append(f'<li{clase}>{caja}<span class="t">{interior}</span>{debajo}</li>')
+        etiqueta = "ol" if ordenada else "ul"
+        inicio = ""
+        if ordenada:
+            num = int(re.match(r"\d+", primera.group(2)).group())
+            inicio = f' start="{num}"' if num != 1 else ""
+        clase = ' class="suelta"' if suelta else ""
+        return f"<{etiqueta}{inicio}{clase}>" + "\n".join(partes) + f"</{etiqueta}>"
+
+    def _propiedades(self, props):
+        if not props:
+            return ""
+        filas = []
+        for clave, valor in props:
+            valores = valor if isinstance(valor, list) else ([valor] if valor not in ("", None) else [])
+            if clave.lower() in ("tags", "tag"):
+                if isinstance(valor, str):
+                    valores = [v for v in re.split(r"[,\s]+", valor) if v]
+                celdas = " ".join(f'<a class="tag" href="{_attr("orq:tag?" + urlencode({"t": v.lstrip("#")}))}">'
+                                  f'#{_esc(v.lstrip("#"))}</a>' for v in valores)
+            else:
+                celdas = " ".join(f'<span class="valor">{self.inline(str(v))}</span>' for v in valores)
+            celdas = celdas or '<span class="nada">—</span>'
+            filas.append(f"<tr><th>{_esc(clave)}</th><td>{celdas}</td></tr>")
+        return f'<table class="propiedades">{"".join(filas)}</table>'
+
+    # --- dentro de una línea ---
+    def inline(self, s):
+        guardados = []
+
+        def guardar(html):
+            guardados.append(html)
+            return f"\x00{len(guardados) - 1}\x00"
+
+        def enlace(m):
+            texto, url = m.group(1), m.group(2)
+            href = self._href(url)
+            clase = ' class="wiki"' if href.startswith("orq:") else ""
+            if re.fullmatch(URL, texto.strip()):
+                texto = guardar(_esc(texto))
+            return guardar(f'<a{clase} href="{_attr(href)}">') + texto + guardar("</a>")
+
+        def etiqueta(m):
+            html = self._etiqueta(m)
+            return guardar(html) if html else m.group(0)
+
+        s = s.replace("\x00", "")
+        s = re.sub(r" \^[A-Za-z0-9-]+$", "", s)          # ^id de bloque: Obsidian no lo muestra
+        s = re.sub(r"(`+)(?!`)(.+?)(?<!`)\1(?!`)", lambda m: guardar(f"<code>{_esc(m.group(2))}</code>"), s)
+        s = re.sub(r"%%.*?%%", "", s)
+        # Como Obsidian: <script>, <style> e <iframe> escritos en la nota no se muestran ni se ejecutan
+        s = re.sub(r"<(script|style|iframe)\b[^>]*>.*?(</\1\s*>|$)", "", s, flags=re.I | re.S)
+        s = re.sub(r"!\[\[([^\[\]]+)\]\]", lambda m: guardar(self._incrustar(m.group(1))), s)
+        s = re.sub(r"\[\[([^\[\]]+)\]\]", lambda m: guardar(self._wikilink(m.group(1))), s)
+        s = re.sub(r"\\([\\`*_{}\[\]()#+\-.!|~=<>$%^])", lambda m: guardar(_esc(m.group(1))), s)
+        s = re.sub(r"!\[([^\]]*)\]\(\s*<?([^()<>\s]+)>?(?:\s+\"[^\"]*\")?\s*\)",
+                   lambda m: guardar(self._imagen(m.group(2), m.group(1))), s)
+        s = re.sub(r"(?<!\])\[([^\[\]]+)\]\(\s*<?([^()<>\s]*(?:\([^()\s]*\)[^()<>\s]*)*)>?(?:\s+\"[^\"]*\")?\s*\)", enlace, s)
+        s = re.sub(r"<(https?://[^>\s]+)>", lambda m: guardar(f'<a href="{_attr(m.group(1))}">{_esc(m.group(1))}</a>'), s)
+        s = re.sub(URL, lambda m: guardar(f'<a href="{_attr(m.group(0))}">{_esc(m.group(0))}</a>'), s)
+        s = re.sub(r"\[\^([^\]\s]+)\]", lambda m: guardar(f'<sup class="pie">[{_esc(m.group(1))}]</sup>'), s)
+        s = re.sub(r"<(/?)([A-Za-z][A-Za-z0-9]*)((?:\s[^<>]*)?)/?>", etiqueta, s)
+        s = re.sub(r"&(?!#?[A-Za-z0-9]+;)", "&amp;", s).replace("<", "&lt;").replace(">", "&gt;")
+        s = re.sub(r"\*\*\*(?=\S)(.+?)(?<=\S)\*\*\*", r"<strong><em>\1</em></strong>", s)
+        s = re.sub(r"\*\*(?=\S)(.+?)(?<=\S)\*\*", r"<strong>\1</strong>", s)
+        s = re.sub(r"(?<!\w)__(?=\S)(.+?)(?<=\S)__(?!\w)", r"<strong>\1</strong>", s)
+        s = re.sub(r"(?<![\w*])\*(?=[^\s*])(.+?)(?<=[^\s*])\*(?![\w*])", r"<em>\1</em>", s)
+        s = re.sub(r"(?<!\w)_(?=[^\s_])(.+?)(?<=[^\s_])_(?!\w)", r"<em>\1</em>", s)
+        s = re.sub(r"~~(?=\S)(.+?)(?<=\S)~~", r"<del>\1</del>", s)
+        s = re.sub(r"==(?=\S)(.+?)(?<=\S)==", r"<mark>\1</mark>", s)
+        s = RE_TAG.sub(lambda m: f'<a class="tag" href="{_attr("orq:tag?" + urlencode({"t": m.group(1)}))}">'
+                                 f'#{m.group(1)}</a>', s)
+        for _ in range(6):
+            if "\x00" not in s:
+                break
+            s = re.sub(r"\x00(\d+)\x00", lambda m: guardados[int(m.group(1))], s)
+        return s
+
+    def _etiqueta(self, m):
+        """HTML escrito en la nota: solo pasan etiquetas inofensivas, sin scripts ni eventos."""
+        cierre, nombre, atributos = m.group(1), m.group(2).lower(), m.group(3) or ""
+        if nombre not in PERMITIDAS:
+            return None
+        if cierre:
+            return f"</{nombre}>"
+        partes = []
+        for clave, valor in re.findall(r'([A-Za-z_:][\w:.-]*)(?:\s*=\s*("[^"]*"|\'[^\']*\'|[^\s"\'=<>`]+))?', atributos):
+            clave = clave.lower()
+            if clave not in ATRIBUTOS:
+                continue
+            valor = valor[1:-1] if valor[:1] in "\"'" and len(valor) >= 2 else valor
+            if clave == "href":
+                valor = self._href(valor)
+            elif clave == "src":
+                valor = self._src(valor)
+            elif clave == "style" and re.search(r"expression|javascript|url\(", valor, re.I):
+                continue
+            partes.append(f' {clave}="{_attr(valor)}"')
+        return f"<{nombre}{''.join(partes)}>"
+
+    def _wikilink(self, cuerpo):
+        cuerpo = cuerpo.replace("\\|", "|")
+        destino, _, alias = cuerpo.partition("|")
+        nombre, _, ancla = destino.partition("#")
+        nombre, ancla, alias = nombre.strip(), ancla.strip(), alias.strip()
+        texto = alias or (f"{nombre} › {ancla.lstrip('^')}" if nombre and ancla else (ancla.lstrip("^") or nombre))
+        if not nombre:
+            if self.rel == self.tope.rel:
+                return f'<a class="wiki" href="#{_attr(_slug(ancla))}">{_esc(texto)}</a>'
+            rel = self.rel
+        else:
+            rel = self.b.i.resolver(nombre, self.rel)
+        if rel:
+            href = "orq:nota?" + urlencode({"r": rel, "a": ancla})
+            return f'<a class="wiki" href="{_attr(href)}" title="{_attr(rel[:-3])}">{_esc(texto)}</a>'
+        adjunto = self.b.i.adjunto(nombre, self.rel)
+        if adjunto:
+            return f'<a class="adjunto" href="{_attr(Path(self.b.raiz, adjunto).as_uri())}">{_esc(texto)}</a>'
+        href = "orq:crear?" + urlencode({"n": nombre, "desde": self.rel})
+        return f'<a class="wiki falta" href="{_attr(href)}" title="Todavía no existe: clic para crearla">{_esc(texto)}</a>'
+
+    def _incrustar(self, cuerpo, bloque=False):
+        cuerpo = cuerpo.replace("\\|", "|")
+        destino, _, extra = cuerpo.partition("|")
+        nombre, _, ancla = destino.partition("#")
+        nombre, ancla = nombre.strip(), ancla.strip()
+        adjunto = self.b.i.adjunto(nombre, self.rel) if os.path.splitext(nombre)[1] else None
+        if adjunto:
+            uri = _attr(Path(self.b.raiz, adjunto).as_uri())
+            ext = os.path.splitext(adjunto)[1].lower()
+            if ext in EXT_IMAGEN:
+                m = re.match(r"^\s*(\d+)(?:x(\d+))?\s*$", extra)
+                tam = (f' width="{m.group(1)}"' + (f' height="{m.group(2)}"' if m.group(2) else "")) if m else ""
+                return f'<img src="{uri}" alt="{_attr(extra.strip() or os.path.basename(adjunto))}"{tam}>'
+            if ext in EXT_VIDEO:
+                return f'<video src="{uri}" controls></video>'
+            if ext in EXT_AUDIO:
+                return f'<audio src="{uri}" controls></audio>'
+            return f'<a class="adjunto" href="{uri}">📎 {_esc(os.path.basename(adjunto))}</a>'
+        rel = self.b.i.resolver(nombre, self.rel) if nombre else self.rel
+        if not bloque or not rel or self.prof >= 2 or rel == self.rel and not ancla:
+            return self._wikilink(cuerpo)
+        try:
+            lineas = lineas_md(leer_texto(self.b.ruta(rel)))
+        except OSError:
+            return self._wikilink(cuerpo)
+        _, inicio = frontmatter(lineas)
+        sub = Markdown(self.b, rel, padre=self)
+        html = sub.bloques(seccion(lineas[inicio:], ancla))
+        href = "orq:nota?" + urlencode({"r": rel, "a": ancla})
+        titulo = os.path.basename(rel)[:-3] + (f" › {ancla.lstrip('^')}" if ancla else "")
+        return f'<div class="incrustada"><a class="wiki titulo-inc" href="{_attr(href)}">{_esc(titulo)}</a>{html}</div>'
+
+    def _imagen(self, url, alt):
+        alt, _, ancho = alt.partition("|")
+        tam = f' width="{ancho.strip()}"' if ancho.strip().isdigit() else ""
+        return f'<img src="{_attr(self._src(url))}" alt="{_attr(alt)}"{tam}>'
+
+    def _ruta_relativa(self, url):
+        """Un enlace markdown relativo a la nota (o a la raíz del vault) → ruta dentro del vault, si existe."""
+        limpio = unquote(url.split("#")[0])
+        if not limpio:
+            return None
+        for base in (os.path.dirname(self.rel), ""):
+            rel = os.path.normpath(os.path.join(base, limpio.lstrip("/") if not base else limpio))
+            if not rel.startswith("..") and os.path.exists(self.b.ruta(rel)):
+                return rel
+        return None
+
+    def _src(self, url):
+        if re.match(r"^(https?:|data:image/)", url, re.I):
+            return url
+        if re.match(r"^[a-z][a-z0-9+.-]*:", url, re.I) and not url.lower().startswith("file:"):
+            return ""
+        rel = self._ruta_relativa(url)
+        if rel:
+            return Path(self.b.raiz, rel).as_uri()
+        adjunto = self.b.i.adjunto(os.path.basename(unquote(url)), self.rel)
+        return Path(self.b.raiz, adjunto).as_uri() if adjunto else url
+
+    def _href(self, url):
+        if re.match(r"^\s*(javascript|vbscript|data):", url, re.I):
+            return "#"
+        if re.match(r"^[a-z][a-z0-9+.-]*:", url, re.I) or url.startswith("#"):
+            return url
+        ancla = unquote(url.partition("#")[2])
+        rel = self._ruta_relativa(url)
+        if rel and rel.lower().endswith(".md"):
+            return "orq:nota?" + urlencode({"r": rel, "a": ancla})
+        if rel:
+            return Path(self.b.raiz, rel).as_uri()
+        # Obsidian también acepta [texto](Nota); y si la ruta quedó vieja, se prueba por el nombre del archivo
+        destino = unquote(url.split("#")[0])
+        nota = self.b.i.resolver(destino, self.rel) or self.b.i.resolver(os.path.basename(destino), self.rel)
+        return "orq:nota?" + urlencode({"r": nota, "a": ancla}) if nota else url
+
+
+# ---------------------------------------------------------------------------
+# Dataview: las consultas ```dataview (TABLE, LIST, TASK) se resuelven acá, con el índice del vault.
+# Es la parte del lenguaje que usa tu vault: FROM, WHERE, SORT, GROUP BY, LIMIT, WITHOUT ID,
+# this.file.link, file.*, y funciones como contains, length, link, string, filter, dateformat.
+# ---------------------------------------------------------------------------
+
+class ErrorDataview(Exception):
+    pass
+
+
+class Enlace:
+    """Un enlace a una nota dentro de una consulta (file.link, o project: "[[…]]" en las propiedades)."""
+    __slots__ = ("rel", "nombre", "texto")
+
+    def __init__(self, rel, nombre=None, texto=None):
+        self.rel = rel
+        self.nombre = nombre or (os.path.basename(rel)[:-3] if rel else "")
+        self.texto = texto
+
+    def clave(self):
+        return ("enlace", (self.rel or self.nombre).lower())
+
+    def __eq__(self, otro):
+        return isinstance(otro, Enlace) and self.clave() == otro.clave()
+
+    def __hash__(self):
+        return hash(self.clave())
+
+
+class PaginaDV:
+    """Una nota vista como Dataview: sus propiedades y file.* (se arma recién cuando se usa)."""
+    __slots__ = ("b", "rel", "_campos", "_archivo")
+
+    def __init__(self, boveda, rel):
+        self.b, self.rel, self._campos, self._archivo = boveda, rel, None, None
+
+    def campos(self):
+        if self._campos is None:
+            self._campos = {}
+            for clave, valor in self.b.i.notas[self.rel].get("props", []):
+                self._campos[clave.lower()] = valor_dv(self.b.i, valor, self.rel)
+        return self._campos
+
+    def get(self, nombre):
+        nombre = nombre.lower()
+        if nombre == "file":
+            return self.archivo()
+        c = self.campos()
+        return c[nombre] if nombre in c else c.get(nombre.replace("_", "-"))
+
+    def archivo(self):
+        if self._archivo is None:
+            info, rel = self.b.i.notas[self.rel], self.rel
+            mtime = datetime.datetime.fromtimestamp(info["mtime"])
+            try:
+                ctime = datetime.datetime.fromtimestamp(os.stat(self.b.ruta(rel)).st_ctime)
+            except OSError:
+                ctime = mtime
+            salientes = []
+            for d in info["enlaces"]:
+                r = self.b.i.resolver(d, rel)
+                salientes.append(Enlace(r) if r else Enlace(None, d.split("|")[0].split("#")[0].strip()))
+            self._archivo = {
+                "name": os.path.basename(rel)[:-3], "path": rel, "folder": os.path.dirname(rel), "ext": "md",
+                "link": Enlace(rel), "tags": sorted("#" + t for t in info["tags"]), "etags": sorted("#" + t for t in info["tags"]),
+                "tasks": [TareaDV(self, t) for t in info.get("tareas", [])], "outlinks": salientes,
+                "inlinks": [Enlace(r) for r in sorted(self.b.i.entrantes.get(rel, ()))],
+                "mtime": mtime, "ctime": ctime, "mday": mtime.date(), "cday": ctime.date(),
+                "frontmatter": {k: v for k, v in info.get("props", [])},
+            }
+            self._archivo["lists"] = self._archivo["tasks"]
+        return self._archivo
+
+
+class TareaDV:
+    """Una tarea (- [ ] …). Lo que no tiene ella (type, project…) se busca en su nota, como en Dataview."""
+    __slots__ = ("pagina", "linea", "estado", "texto")
+
+    def __init__(self, pagina, tarea):
+        self.pagina = pagina
+        self.linea, self.estado, self.texto = tarea
+
+    def get(self, nombre):
+        nombre = nombre.lower()
+        propios = {"text": self.texto, "status": self.estado, "completed": self.estado in "xX",
+                   "fullycompleted": self.estado in "xX", "checked": self.estado != " ", "line": self.linea,
+                   "path": self.pagina.rel, "link": Enlace(self.pagina.rel), "task": True}
+        return propios[nombre] if nombre in propios else self.pagina.get(nombre)
+
+
+class GrupoDV:
+    """El resultado de GROUP BY: key (o su alias) y rows."""
+    __slots__ = ("clave", "filas", "alias")
+
+    def __init__(self, clave, filas, alias):
+        self.clave, self.filas, self.alias = clave, filas, alias
+
+    def get(self, nombre):
+        nombre = nombre.lower()
+        if nombre == "key" or (self.alias and nombre == self.alias.lower()):
+            return self.clave
+        return self.filas if nombre == "rows" else None
+
+
+def valor_dv(indice, valor, desde):
+    """Un valor de las propiedades → lo que entiende Dataview: enlaces, fechas, números, listas."""
+    if isinstance(valor, list):
+        return [valor_dv(indice, v, desde) for v in valor]
+    if not isinstance(valor, str):
+        return valor
+    v = valor.strip()
+    m = re.fullmatch(r"\[\[([^\]|#]*)(?:#[^\]|]*)?(?:\|([^\]]*))?\]\]", v)
+    if m:
+        rel = indice.resolver(m.group(1), desde)
+        return Enlace(rel, None if rel else m.group(1), m.group(2))
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", v):
+        try:
+            return datetime.date.fromisoformat(v)
+        except ValueError:
+            return v
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(:\d{2})?", v):
+        try:
+            return datetime.datetime.fromisoformat(v.replace(" ", "T"))
+        except ValueError:
+            return v
+    if re.fullmatch(r"-?\d+", v):
+        return int(v)
+    if re.fullmatch(r"-?\d+\.\d+", v):
+        return float(v)
+    if v.lower() in ("true", "false"):
+        return v.lower() == "true"
+    if v.lower() in ("null", "~", ""):
+        return None
+    return v
+
+
+def texto_dv(v):
+    """Como string() de Dataview."""
+    if v is None:
+        return ""
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    if isinstance(v, float):
+        return str(int(v)) if v.is_integer() else str(v)
+    if isinstance(v, datetime.datetime):
+        return v.strftime("%Y-%m-%d %H:%M")
+    if isinstance(v, datetime.date):
+        return v.isoformat()
+    if isinstance(v, Enlace):
+        return v.texto or v.nombre
+    if isinstance(v, PaginaDV):
+        return os.path.basename(v.rel)[:-3]
+    if isinstance(v, TareaDV):
+        return v.texto
+    if isinstance(v, list):
+        return ", ".join(texto_dv(x) for x in v)
+    return str(v)
+
+
+def verdad_dv(v):
+    if v is None:
+        return False
+    if isinstance(v, (bool, int, float)):
+        return bool(v)
+    if isinstance(v, (str, list, dict)):
+        return len(v) > 0
+    return True
+
+
+def igual_dv(a, b):
+    if isinstance(a, Enlace) or isinstance(b, Enlace):
+        return isinstance(a, Enlace) and isinstance(b, Enlace) and a == b
+    if isinstance(a, bool) or isinstance(b, bool):
+        return type(a) is type(b) and a == b
+    if isinstance(a, (int, float)) and isinstance(b, (int, float)):
+        return a == b
+    if isinstance(a, list) and isinstance(b, list):
+        return len(a) == len(b) and all(igual_dv(x, y) for x, y in zip(a, b))
+    return type(a) is type(b) and a == b
+
+
+def orden_dv(v):
+    """Una clave para ordenar valores de cualquier tipo."""
+    if isinstance(v, bool):
+        return (0, int(v))
+    if isinstance(v, (int, float)):
+        return (1, v)
+    if isinstance(v, datetime.datetime):
+        return (2, v.timetuple()[:6])
+    if isinstance(v, datetime.date):
+        return (2, (v.year, v.month, v.day, 0, 0, 0))
+    if isinstance(v, Enlace):
+        return (4, (v.texto or v.nombre).lower())
+    if isinstance(v, list):
+        return (5, tuple(orden_dv(x) for x in v))
+    return (3, texto_dv(v))
+
+
+def clave_grupo(v):
+    if isinstance(v, list):
+        return tuple(clave_grupo(x) for x in v)
+    if isinstance(v, Enlace):
+        return v.clave()
+    if isinstance(v, (PaginaDV, TareaDV, GrupoDV, dict)):
+        return id(v)
+    return (type(v).__name__, v)
+
+
+def formato_luxon(fecha, formato):
+    """dateformat(fecha, "yyyy-MM-dd"): los formatos de Luxon que usa Dataview."""
+    tokens = {"yyyy": "%Y", "yy": "%y", "MMMM": "%B", "MMM": "%b", "MM": "%m", "dd": "%d", "EEEE": "%A",
+              "EEE": "%a", "HH": "%H", "hh": "%I", "mm": "%M", "ss": "%S", "a": "%p"}
+    salida = []
+    for p in re.split(r"(yyyy|yy|MMMM|MMM|MM|M|dd|d|EEEE|EEE|HH|H|hh|mm|ss|a|'[^']*')", formato):
+        if p in tokens:
+            salida.append(fecha.strftime(tokens[p]))
+        elif p == "M":
+            salida.append(str(fecha.month))
+        elif p == "d":
+            salida.append(str(fecha.day))
+        elif p == "H":
+            salida.append(str(getattr(fecha, "hour", 0)))
+        elif p.startswith("'"):
+            salida.append(p.strip("'"))
+        else:
+            salida.append(p)
+    return "".join(salida)
+
+
+RE_TOKEN_DV = re.compile(r"""
+    (?P<espacio>\s+)
+  | (?P<cadena>"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')
+  | (?P<enlace>\[\[[^\]]*\]\])
+  | (?P<num>\d+(?:\.\d+)?)
+  | (?P<op>=>|!=|<=|>=|&&|\|\||[=<>!+\-*/%(),.\[\]])
+  | (?P<etiqueta>\#[\w/\-]+)
+  | (?P<id>[^\W\d][\w\-]*)
+""", re.X)
+CLAUSULAS_DV = {"FROM", "WHERE", "SORT", "GROUP", "LIMIT", "FLATTEN"}
+
+
+class ParserDV:
+    """Lee el texto de una consulta de Dataview y lo deja como un árbol."""
+
+    def __init__(self, texto):
+        self.texto = texto
+        self.t = []
+        pos = 0
+        while pos < len(texto):
+            m = RE_TOKEN_DV.match(texto, pos)
+            if not m:
+                raise ErrorDataview(f"no entiendo «{texto[pos:pos + 12]}»")
+            if m.lastgroup != "espacio":
+                self.t.append((m.lastgroup, m.group(), m.start(), m.end()))
+            pos = m.end()
+        self.i = 0
+
+    def ver(self, k=0):
+        return self.t[self.i + k] if self.i + k < len(self.t) else ("fin", "", len(self.texto), len(self.texto))
+
+    def es(self, tipo, valor=None, k=0):
+        tok = self.ver(k)
+        if tok[0] != tipo:
+            return False
+        return valor is None or (tok[1].upper() == valor.upper() if tipo == "id" else tok[1] == valor)
+
+    def fin(self):
+        return self.i >= len(self.t)
+
+    def tomar(self, tipo, valor=None):
+        if not self.es(tipo, valor):
+            raise ErrorDataview(f"esperaba {valor or tipo} y encontré «{self.ver()[1] or 'el final'}»")
+        self.i += 1
+        return self.t[self.i - 1]
+
+    def es_clausula(self):
+        return self.es("id") and self.ver()[1].upper() in CLAUSULAS_DV
+
+    # --- la consulta ---
+    def consulta(self):
+        tipo = self.tomar("id")[1].upper()
+        if tipo not in ("TABLE", "LIST", "TASK"):
+            raise ErrorDataview(f"las consultas {tipo} todavía no se pueden ver acá (sí en Obsidian)")
+        q = {"tipo": tipo, "sin_id": False, "cols": [], "valor": None, "desde": None, "pasos": []}
+        if self.es("id", "WITHOUT") and self.es("id", "ID", 1):
+            self.i += 2
+            q["sin_id"] = True
+        if tipo == "TABLE":
+            while not self.fin() and not self.es_clausula():
+                inicio = self.ver()[2]
+                e = self.expr()
+                nombre = self.texto[inicio:self.t[self.i - 1][3]].strip()
+                if self.es("id", "AS"):
+                    self.i += 1
+                    tok = self.ver()
+                    self.i += 1
+                    nombre = tok[1][1:-1] if tok[0] == "cadena" else tok[1]
+                q["cols"].append((nombre, e))
+                if not self.es("op", ","):
+                    break
+                self.i += 1
+        elif tipo == "LIST" and not self.fin() and not self.es_clausula():
+            q["valor"] = self.expr()
+        while not self.fin():
+            palabra = self.tomar("id")[1].upper() if self.es("id") else self.ver()[1]
+            if palabra == "FROM":
+                q["desde"] = self.fuente()
+            elif palabra == "WHERE":
+                q["pasos"].append(("where", self.expr()))
+            elif palabra == "SORT":
+                claves = []
+                while True:
+                    e = self.expr()
+                    desc = False
+                    if self.es("id") and self.ver()[1].upper() in ("ASC", "DESC", "ASCENDING", "DESCENDING"):
+                        desc = self.ver()[1].upper().startswith("DESC")
+                        self.i += 1
+                    claves.append((e, desc))
+                    if not self.es("op", ","):
+                        break
+                    self.i += 1
+                q["pasos"].append(("sort", claves))
+            elif palabra == "GROUP":
+                self.tomar("id", "BY")
+                e = self.expr()
+                alias = None
+                if self.es("id", "AS"):
+                    self.i += 1
+                    alias = self.tomar("id")[1]
+                q["pasos"].append(("group", e, alias))
+            elif palabra == "LIMIT":
+                q["pasos"].append(("limit", int(float(self.tomar("num")[1]))))
+            elif palabra == "FLATTEN":
+                raise ErrorDataview("FLATTEN todavía no se puede ver acá (sí en Obsidian)")
+            else:
+                raise ErrorDataview(f"no entiendo «{palabra}»")
+        return q
+
+    def fuente(self):
+        a = self.fuente_y()
+        while self.es("id", "OR") or self.es("op", "||"):
+            self.i += 1
+            a = ("o", a, self.fuente_y())
+        return a
+
+    def fuente_y(self):
+        a = self.fuente_atomo()
+        while self.es("id", "AND") or self.es("op", "&&"):
+            self.i += 1
+            a = ("y", a, self.fuente_atomo())
+        return a
+
+    def fuente_atomo(self):
+        tok = self.ver()
+        if tok[0] == "op" and tok[1] in ("-", "!"):
+            self.i += 1
+            return ("no", self.fuente_atomo())
+        if tok[0] == "op" and tok[1] == "(":
+            self.i += 1
+            a = self.fuente()
+            self.tomar("op", ")")
+            return a
+        self.i += 1
+        if tok[0] == "cadena":
+            return ("carpeta", tok[1][1:-1])
+        if tok[0] == "etiqueta":
+            return ("tag", tok[1][1:])
+        if tok[0] == "enlace":
+            return ("enlace", tok[1][2:-2])
+        if tok[0] == "id" and tok[1].lower() == "outgoing":
+            self.tomar("op", "(")
+            destino = self.tomar("enlace")[1][2:-2]
+            self.tomar("op", ")")
+            return ("salientes", destino)
+        raise ErrorDataview(f"no entiendo el FROM «{tok[1]}»")
+
+    # --- expresiones ---
+    def expr(self):
+        a = self.y()
+        while self.es("id", "OR") or self.es("op", "||"):
+            self.i += 1
+            a = ("o", a, self.y())
+        return a
+
+    def y(self):
+        a = self.comparacion()
+        while self.es("id", "AND") or self.es("op", "&&"):
+            self.i += 1
+            a = ("y", a, self.comparacion())
+        return a
+
+    def comparacion(self):
+        a = self.suma()
+        if self.es("op") and self.ver()[1] in ("=", "!=", "<", ">", "<=", ">="):
+            op = self.ver()[1]
+            self.i += 1
+            return ("cmp", op, a, self.suma())
+        return a
+
+    def suma(self):
+        a = self.producto()
+        while self.es("op") and self.ver()[1] in ("+", "-"):
+            op = self.ver()[1]
+            self.i += 1
+            a = ("op", op, a, self.producto())
+        return a
+
+    def producto(self):
+        a = self.unario()
+        while self.es("op") and self.ver()[1] in ("*", "/", "%"):
+            op = self.ver()[1]
+            self.i += 1
+            a = ("op", op, a, self.unario())
+        return a
+
+    def unario(self):
+        if self.es("op", "!"):
+            self.i += 1
+            return ("no", self.unario())
+        if self.es("op", "-"):
+            self.i += 1
+            return ("neg", self.unario())
+        return self.postfijo()
+
+    def postfijo(self):
+        a = self.primario()
+        while True:
+            if self.es("op", "."):
+                self.i += 1
+                a = ("campo", a, self.tomar("id")[1])
+            elif self.es("op", "["):
+                self.i += 1
+                indice = self.expr()
+                self.tomar("op", "]")
+                a = ("indice", a, indice)
+            elif self.es("op", "(") and a[0] == "var":
+                self.i += 1
+                args = []
+                while not self.es("op", ")"):
+                    args.append(self.expr())
+                    if not self.es("op", ","):
+                        break
+                    self.i += 1
+                self.tomar("op", ")")
+                a = ("fn", a[1].lower(), args)
+            else:
+                return a
+
+    def _es_lambda(self):
+        k = 1
+        while self.es("id", k=k) or self.es("op", ",", k=k):
+            k += 1
+        return self.es("op", ")", k=k) and self.es("op", "=>", k=k + 1)
+
+    def primario(self):
+        tok = self.ver()
+        if tok[0] == "cadena":
+            self.i += 1
+            return ("lit", re.sub(r"\\(.)", r"\1", tok[1][1:-1]))
+        if tok[0] == "num":
+            self.i += 1
+            return ("lit", float(tok[1]) if "." in tok[1] else int(tok[1]))
+        if tok[0] == "enlace":
+            self.i += 1
+            return ("enlace", tok[1][2:-2])
+        if tok[0] == "op" and tok[1] == "(":
+            if self._es_lambda():
+                self.i += 1
+                params = []
+                while self.es("id"):
+                    params.append(self.tomar("id")[1])
+                    if self.es("op", ","):
+                        self.i += 1
+                self.tomar("op", ")")
+                self.tomar("op", "=>")
+                return ("lambda", params, self.expr())
+            self.i += 1
+            e = self.expr()
+            self.tomar("op", ")")
+            return e
+        if tok[0] == "op" and tok[1] == "[":
+            self.i += 1
+            elementos = []
+            while not self.es("op", "]"):
+                elementos.append(self.expr())
+                if not self.es("op", ","):
+                    break
+                self.i += 1
+            self.tomar("op", "]")
+            return ("lista", elementos)
+        if tok[0] == "id":
+            self.i += 1
+            nombre = tok[1]
+            if nombre.lower() in ("true", "false"):
+                return ("lit", nombre.lower() == "true")
+            if nombre.lower() == "null":
+                return ("lit", None)
+            return ("var", nombre)
+        if tok[0] == "fin":
+            raise ErrorDataview("la consulta se corta antes de tiempo: falta algo al final")
+        raise ErrorDataview(f"no entiendo «{tok[1]}»")
+
+
+def usa_variable(nodo, nombre):
+    if isinstance(nodo, tuple):
+        if nodo[:2] == ("var", nombre):
+            return True
+        return any(usa_variable(x, nombre) for x in nodo[1:])
+    if isinstance(nodo, list):
+        return any(usa_variable(x, nombre) for x in nodo)
+    return False
+
+
+class Dataview:
+    """Ejecuta una consulta sobre el índice del vault y la devuelve como HTML (dentro de la nota)."""
+
+    def __init__(self, md):
+        self.md, self.b, self.i = md, md.b, md.b.i
+        if not hasattr(self.i, "paginas_dv"):
+            self.i.paginas_dv = {}
+
+    def pagina(self, rel):
+        p = self.i.paginas_dv.get(rel)
+        if p is None:
+            p = self.i.paginas_dv[rel] = PaginaDV(self.b, rel)
+        return p
+
+    def html(self, codigo):
+        try:
+            q = ParserDV(codigo).consulta()
+            filas, agrupado = self.ejecutar(q)
+            cuerpo = {"TABLE": self._tabla, "LIST": self._lista, "TASK": self._tareas}[q["tipo"]](q, filas, agrupado)
+            return f'<div class="dv">{cuerpo}</div>'
+        except ErrorDataview as e:
+            problema = str(e)
+        except RecursionError:
+            problema = "la consulta es demasiado anidada"
+        except Exception as e:  # una consulta rara no tiene que romper la nota
+            problema = f"no pude resolverla ({type(e).__name__}: {e})"
+        return (f'<div class="dv-error"><b>Dataview:</b> {_esc(problema)}'
+                f'<pre><code>{_esc(codigo)}</code></pre></div>')
+
+    # --- ejecutar ---
+    def _fuente(self, f):
+        tipo = f[0]
+        if tipo == "carpeta":
+            carpeta = f[1].strip("/")
+            if not carpeta:
+                return set(self.i.notas)
+            bajo = carpeta.lower()
+            return {r for r in self.i.notas if r.lower().startswith(bajo + "/") or r.lower() in (bajo, bajo + ".md")}
+        if tipo == "tag":
+            return set(self.i.con_etiqueta(f[1]))
+        if tipo == "enlace":
+            destino = self.i.resolver(f[1], self.md.tope.rel)
+            return set(self.i.entrantes.get(destino, ())) if destino else set()
+        if tipo == "salientes":
+            origen = self.i.resolver(f[1], self.md.tope.rel)
+            if not origen:
+                return set()
+            return {d for d in (self.i.resolver(x, origen) for x in self.i.notas[origen]["enlaces"]) if d}
+        if tipo == "o":
+            return self._fuente(f[1]) | self._fuente(f[2])
+        if tipo == "y":
+            return self._fuente(f[1]) & self._fuente(f[2])
+        if tipo == "no":
+            return set(self.i.notas) - self._fuente(f[1])
+        return set()
+
+    def ejecutar(self, q):
+        rels = self._fuente(q["desde"]) if q["desde"] else set(self.i.notas)
+        paginas = [self.pagina(r) for r in sorted(rels, key=str.lower)]
+        if q["tipo"] == "TASK":
+            filas = [t for p in paginas for t in p.archivo()["tasks"]]
+        else:
+            filas = paginas
+        agrupado = False
+        for paso in q["pasos"]:
+            if paso[0] == "where":
+                filas = [f for f in filas if verdad_dv(self.eval(paso[1], f))]
+            elif paso[0] == "sort":
+                if agrupado and all(self.eval(e, g) is None for g in filas for e, _ in paso[1]):
+                    for g in filas:      # SORT de un campo de las notas después de GROUP BY: ordena dentro de cada grupo
+                        g.filas = self._ordenar(g.filas, paso[1])
+                else:
+                    filas = self._ordenar(filas, paso[1])
+            elif paso[0] == "group":
+                grupos = {}
+                for f in filas:
+                    clave = self.eval(paso[1], f)
+                    grupos.setdefault(clave_grupo(clave), [clave, []])[1].append(f)
+                filas = [GrupoDV(c, fs, paso[2]) for c, fs in sorted(grupos.values(), key=lambda g: orden_dv(g[0]))]
+                agrupado = True
+            elif paso[0] == "limit":
+                filas = filas[:paso[1]]
+        return filas, agrupado
+
+    def _ordenar(self, filas, claves):
+        def comparar(a, b):
+            for (e, desc), va, vb in zip(claves, a[1], b[1]):
+                if va is None or vb is None:
+                    if va is None and vb is None:
+                        continue
+                    return 1 if va is None else -1     # lo vacío siempre al final
+                oa, ob = orden_dv(va), orden_dv(vb)
+                c = (oa > ob) - (oa < ob)
+                if c:
+                    return -c if desc else c
+            return 0
+
+        con_claves = [(f, [self.eval(e, f) for e, _ in claves]) for f in filas]
+        con_claves.sort(key=functools.cmp_to_key(comparar))
+        return [f for f, _ in con_claves]
+
+    def _campo(self, obj, nombre):
+        if isinstance(obj, (PaginaDV, TareaDV, GrupoDV)):
+            return obj.get(nombre)
+        if isinstance(obj, dict):
+            bajo = nombre.lower()
+            return obj[bajo] if bajo in obj else next((v for k, v in obj.items() if k.lower() == bajo), None)
+        if isinstance(obj, Enlace):
+            return self.pagina(obj.rel).get(nombre) if obj.rel in self.i.notas else None
+        if isinstance(obj, list):
+            return [self._campo(x, nombre) for x in obj]
+        if isinstance(obj, datetime.date):
+            return {"year": obj.year, "month": obj.month, "day": obj.day,
+                    "weekday": obj.isoweekday()}.get(nombre.lower())
+        return None
+
+    def eval(self, n, fila, local=None):
+        tipo = n[0]
+        if tipo == "lit":
+            return n[1]
+        if tipo == "var":
+            if local and n[1] in local:
+                return local[n[1]]
+            if n[1].lower() == "this":
+                return self.pagina(self.md.tope.rel) if self.md.tope.rel in self.i.notas else None
+            return self._campo(fila, n[1])
+        if tipo == "campo":
+            return self._campo(self.eval(n[1], fila, local), n[2])
+        if tipo == "indice":
+            base, k = self.eval(n[1], fila, local), self.eval(n[2], fila, local)
+            if isinstance(base, list) and isinstance(k, int):
+                return base[k] if -len(base) <= k < len(base) else None
+            return self._campo(base, str(k)) if k is not None else None
+        if tipo == "enlace":
+            rel = self.i.resolver(n[1], self.md.tope.rel)
+            return Enlace(rel, None if rel else n[1])
+        if tipo == "lista":
+            return [self.eval(x, fila, local) for x in n[1]]
+        if tipo == "y":
+            return verdad_dv(self.eval(n[1], fila, local)) and verdad_dv(self.eval(n[2], fila, local))
+        if tipo == "o":
+            return verdad_dv(self.eval(n[1], fila, local)) or verdad_dv(self.eval(n[2], fila, local))
+        if tipo == "no":
+            return not verdad_dv(self.eval(n[1], fila, local))
+        if tipo == "neg":
+            v = self.eval(n[1], fila, local)
+            return -v if isinstance(v, (int, float)) else None
+        if tipo == "cmp":
+            a, b = self.eval(n[2], fila, local), self.eval(n[3], fila, local)
+            if n[1] == "=":
+                return igual_dv(a, b)
+            if n[1] == "!=":
+                return not igual_dv(a, b)
+            if a is None or b is None:
+                return False
+            oa, ob = orden_dv(a), orden_dv(b)
+            return {"<": oa < ob, ">": oa > ob, "<=": oa <= ob, ">=": oa >= ob}[n[1]]
+        if tipo == "op":
+            a, b = self.eval(n[2], fila, local), self.eval(n[3], fila, local)
+            if n[1] == "+":
+                if isinstance(a, list) and isinstance(b, list):
+                    return a + b
+                if isinstance(a, (int, float)) and isinstance(b, (int, float)) and not isinstance(a, bool):
+                    return a + b
+                return texto_dv(a) + texto_dv(b)
+            if not isinstance(a, (int, float)) or not isinstance(b, (int, float)):
+                return None
+            if n[1] == "-":
+                return a - b
+            if n[1] == "*":
+                return a * b
+            if b == 0:
+                return None
+            return a / b if n[1] == "/" else a % b
+        if tipo == "fn":
+            return self._funcion(n[1], n[2], fila, local)
+        if tipo == "lambda":
+            raise ErrorDataview("una función (x) => … solo va dentro de filter, map, any o all")
+        raise ErrorDataview(f"no sé resolver {tipo}")
+
+    def _funcion(self, nombre, args, fila, local):
+        if nombre in ("filter", "map", "any", "all", "none"):
+            if len(args) != 2 or args[1][0] != "lambda":
+                raise ErrorDataview(f"{nombre}(lista, (x) => …)")
+            lista = self.eval(args[0], fila, local)
+            lista = lista if isinstance(lista, list) else ([] if lista is None else [lista])
+            params, cuerpo = args[1][1], args[1][2]
+
+            def aplicar(x):
+                return self.eval(cuerpo, fila, {**(local or {}), **({params[0]: x} if params else {})})
+
+            if nombre == "filter":
+                return [x for x in lista if verdad_dv(aplicar(x))]
+            if nombre == "map":
+                return [aplicar(x) for x in lista]
+            if nombre == "any":
+                return any(verdad_dv(aplicar(x)) for x in lista)
+            if nombre == "all":
+                return all(verdad_dv(aplicar(x)) for x in lista)
+            return not any(verdad_dv(aplicar(x)) for x in lista)
+        v = [self.eval(a, fila, local) for a in args]
+
+        def lista(x):
+            return x if isinstance(x, list) else ([] if x is None else [x])
+
+        if nombre in ("contains", "icontains", "econtains"):
+            if len(v) != 2:
+                raise ErrorDataview(f"{nombre}(dónde, qué)")
+            donde, que = v
+            if isinstance(donde, Enlace):
+                donde = donde.rel or donde.nombre
+            if isinstance(donde, str):
+                if nombre == "icontains":
+                    return texto_dv(que).lower() in donde.lower()
+                return texto_dv(que) in donde
+            if isinstance(donde, list):
+                if nombre == "econtains" or not isinstance(que, str):
+                    return any(igual_dv(x, que) for x in donde)
+                return any(igual_dv(x, que) or (isinstance(x, str) and
+                           (que.lower() in x.lower() if nombre == "icontains" else que in x)) for x in donde)
+            if isinstance(donde, dict):
+                return texto_dv(que) in donde
+            return False
+        if nombre == "length":
+            x = v[0] if v else None
+            return len(x) if isinstance(x, (list, str, dict)) else 0
+        if nombre in ("list", "array"):
+            return list(v)
+        if nombre == "link":
+            destino = v[0] if v else None
+            texto = texto_dv(v[1]) if len(v) > 1 and v[1] is not None else None
+            if isinstance(destino, Enlace):
+                return Enlace(destino.rel, destino.nombre, texto)
+            rel = self.i.resolver(texto_dv(destino), self.md.tope.rel)
+            return Enlace(rel, None if rel else texto_dv(destino), texto)
+        if nombre == "string":
+            return texto_dv(v[0] if v else None)
+        if nombre == "number":
+            m = re.search(r"-?\d+(\.\d+)?", texto_dv(v[0] if v else None))
+            return (float(m.group()) if m.group(1) else int(m.group())) if m else None
+        if nombre in ("lower", "upper"):
+            s = texto_dv(v[0] if v else None)
+            return s.lower() if nombre == "lower" else s.upper()
+        if nombre == "default":
+            return v[1] if v and v[0] is None and len(v) > 1 else (v[0] if v else None)
+        if nombre == "choice":
+            return v[1] if verdad_dv(v[0]) else v[2]
+        if nombre == "date":
+            x = v[0] if v else None
+            hoy = datetime.date.today()
+            especiales = {"today": hoy, "now": datetime.datetime.now(), "yesterday": hoy - datetime.timedelta(days=1),
+                          "tomorrow": hoy + datetime.timedelta(days=1)}
+            if isinstance(x, (datetime.date, datetime.datetime)):
+                return x
+            if isinstance(x, str) and x.lower() in especiales:
+                return especiales[x.lower()]
+            convertido = valor_dv(self.i, texto_dv(x), self.md.tope.rel)
+            return convertido if isinstance(convertido, (datetime.date, datetime.datetime)) else None
+        if nombre == "dateformat":
+            if not isinstance(v[0], (datetime.date, datetime.datetime)):
+                return None
+            return formato_luxon(v[0], texto_dv(v[1]) if len(v) > 1 else "yyyy-MM-dd")
+        if nombre in ("startswith", "endswith"):
+            s, p = texto_dv(v[0]), texto_dv(v[1])
+            return s.startswith(p) if nombre == "startswith" else s.endswith(p)
+        if nombre == "replace":
+            return texto_dv(v[0]).replace(texto_dv(v[1]), texto_dv(v[2]))
+        if nombre == "split":
+            return re.split(texto_dv(v[1]), texto_dv(v[0]))
+        if nombre == "join":
+            return (texto_dv(v[1]) if len(v) > 1 else ", ").join(texto_dv(x) for x in lista(v[0]))
+        if nombre == "regextest":
+            return re.search(texto_dv(v[0]), texto_dv(v[1])) is not None
+        if nombre == "regexmatch":
+            return re.fullmatch(texto_dv(v[0]), texto_dv(v[1])) is not None
+        if nombre in ("sum", "min", "max", "average"):
+            numeros = [x for x in lista(v[0] if len(v) == 1 else v) if isinstance(x, (int, float))]
+            if not numeros:
+                return None
+            return {"sum": sum(numeros), "min": min(numeros), "max": max(numeros),
+                    "average": sum(numeros) / len(numeros)}[nombre]
+        if nombre == "round":
+            return round(v[0], int(v[1]) if len(v) > 1 else 0) if isinstance(v[0], (int, float)) else None
+        if nombre == "nonnull":
+            return [x for x in lista(v[0]) if x is not None]
+        if nombre == "flat":
+            return [y for x in lista(v[0]) for y in lista(x)]
+        if nombre in ("sort", "reverse"):
+            xs = sorted(lista(v[0]), key=orden_dv) if nombre == "sort" else list(reversed(lista(v[0])))
+            return xs
+        if nombre == "typeof":
+            x = v[0] if v else None
+            return ("null" if x is None else "boolean" if isinstance(x, bool) else "number" if isinstance(x, (int, float))
+                    else "link" if isinstance(x, Enlace) else "date" if isinstance(x, datetime.date)
+                    else "array" if isinstance(x, list) else "string")
+        raise ErrorDataview(f"la función {nombre}() todavía no se puede ver acá (sí en Obsidian)")
+
+    # --- mostrar ---
+    def valor_html(self, v, desde=None):
+        if v is None:
+            return '<span class="dv-nulo">-</span>'
+        if isinstance(v, Enlace):
+            texto = v.texto or v.nombre
+            if v.rel:
+                href = "orq:nota?" + urlencode({"r": v.rel})
+                return f'<a class="wiki" href="{_attr(href)}" title="{_attr(v.rel[:-3])}">{_esc(texto)}</a>'
+            href = "orq:crear?" + urlencode({"n": v.nombre, "desde": self.md.tope.rel})
+            return f'<a class="wiki falta" href="{_attr(href)}">{_esc(texto)}</a>'
+        if isinstance(v, PaginaDV):
+            return self.valor_html(Enlace(v.rel))
+        if isinstance(v, list):
+            if not v:
+                return '<span class="dv-nulo">-</span>'
+            if len(v) == 1:
+                return self.valor_html(v[0], desde)
+            return '<ul class="dv-lista">' + "".join(f"<li>{self.valor_html(x, desde)}</li>" for x in v) + "</ul>"
+        if isinstance(v, str):
+            return self._inline(v, desde)
+        if isinstance(v, TareaDV):
+            return self._inline(v.texto, v.pagina.rel)
+        if isinstance(v, dict):
+            return "<br>".join(f"<b>{_esc(str(k))}</b>: {self.valor_html(x, desde)}" for k, x in v.items())
+        return _esc(texto_dv(v))
+
+    def _inline(self, texto, desde=None):
+        if not desde or desde == self.md.rel:
+            return self.md.inline(texto)
+        return Markdown(self.b, desde, padre=self.md).inline(texto)
+
+    def _tabla(self, q, filas, agrupado):
+        cols = q["cols"]
+        cabeza = [] if q["sin_id"] else [("Grupo" if agrupado else "Nota") + f" ({len(filas)})"]
+        cabeza += [nombre for nombre, _ in cols]
+        th = "".join(f"<th>{_esc(c)}</th>" for c in cabeza)
+        filas_html = []
+
+        def fila_html(f, id_html):
+            celdas = ([] if q["sin_id"] else [id_html])
+            desde = f.rel if isinstance(f, PaginaDV) else None
+            celdas += [self.valor_html(self.eval(e, f), desde) for _, e in cols]
+            return "<tr>" + "".join(f"<td>{c}</td>" for c in celdas) + "</tr>"
+
+        if agrupado and not any(usa_variable(e, "rows") for _, e in cols):
+            # Cada grupo con su título y sus notas abajo
+            for g in filas:
+                filas_html.append(f'<tr class="dv-grupo"><td colspan="{len(cabeza)}">{self.valor_html(g.clave)} '
+                                  f'<span class="dv-cuenta">({len(g.filas)})</span></td></tr>')
+                filas_html += [fila_html(f, self.valor_html(self._id(f))) for f in g.filas]
+        else:
+            for f in filas:
+                filas_html.append(fila_html(f, self.valor_html(f.clave if isinstance(f, GrupoDV) else self._id(f))))
+        if not filas:
+            return '<div class="dv-vacio">Sin resultados para esta tabla.</div>'
+        return f'<div class="tabla"><table><thead><tr>{th}</tr></thead><tbody>{"".join(filas_html)}</tbody></table></div>'
+
+    @staticmethod
+    def _id(f):
+        if isinstance(f, PaginaDV):
+            return Enlace(f.rel)
+        if isinstance(f, TareaDV):
+            return Enlace(f.pagina.rel)
+        return None
+
+    def _lista(self, q, filas, agrupado):
+        def item(f):
+            if q["valor"] is None:
+                return self.valor_html(self._id(f))
+            valor = self.valor_html(self.eval(q["valor"], f), getattr(f, "rel", None))
+            return valor if q["sin_id"] else f"{self.valor_html(self._id(f))}: {valor}"
+
+        if not filas:
+            return '<div class="dv-vacio">Sin resultados para esta lista.</div>'
+        if agrupado:
+            return "<ul>" + "".join(f"<li>{self.valor_html(g.clave)}<ul>" + "".join(f"<li>{item(f)}</li>" for f in g.filas)
+                                    + "</ul></li>" for g in filas) + "</ul>"
+        return "<ul>" + "".join(f"<li>{item(f)}</li>" for f in filas) + "</ul>"
+
+    def _tareas(self, q, filas, agrupado):
+        if agrupado:
+            grupos = [(self.valor_html(g.clave), g.filas) for g in filas]
+        else:
+            # Sin GROUP BY, Dataview las muestra agrupadas por nota
+            por_nota = {}
+            for t in filas:
+                por_nota.setdefault(t.pagina.rel, []).append(t)
+            grupos = [(self.valor_html(Enlace(rel)), ts) for rel, ts in por_nota.items()]
+        if not grupos:
+            return '<div class="dv-vacio">Sin tareas para mostrar.</div>'
+        partes = []
+        for titulo, tareas in grupos:
+            items = []
+            for t in tareas:
+                if not isinstance(t, TareaDV):
+                    continue
+                hecha = t.estado in "xX"
+                href = "orq:tarea?" + urlencode({"r": t.pagina.rel, "l": t.linea})
+                simbolo = "✓" if hecha else ("" if t.estado == " " else _esc(t.estado))
+                items.append(f'<li class="tarea{" hecha" if hecha else ""}"><a class="caja{" hecha" if hecha else ""}" '
+                             f'href="{_attr(href)}" title="Marcar / desmarcar">{simbolo}</a>'
+                             f'<span class="t">{self._inline(t.texto, t.pagina.rel)}</span></li>')
+            partes.append(f'<div class="dv-titulo-grupo">{titulo} <span class="dv-cuenta">({len(items)})</span></div>'
+                          f'<ul>{"".join(items)}</ul>')
+        return "".join(partes)
+
+
+CSS_NOTA = """
+:root { --fondo:#1b1b22; --texto:#dcdde3; --tenue:#8b8d98; --borde:#30313b; --acento:#a48cf7; --enlace:#8ab4f8; --caja:#24252e; }
+html { background:var(--fondo); }
+body { margin:0; padding:26px 40px 90px; color:var(--texto); font:15px/1.65 "Inter","Cantarell","Noto Sans","Ubuntu",sans-serif; }
+article { max-width:800px; margin:0 auto; }
+::selection { background:rgba(164,140,247,.35); }
+h1.titulo-nota { font-size:2em; margin:0 0 .5em; }
+h1,h2,h3,h4,h5,h6 { line-height:1.3; margin:1.4em 0 .5em; font-weight:650; color:#f0f0f5; }
+h1 { font-size:1.7em } h2 { font-size:1.42em } h3 { font-size:1.2em } h4 { font-size:1.06em } h5,h6 { font-size:1em; color:var(--tenue) }
+p { margin:.6em 0 }
+a { color:var(--enlace); text-decoration:none; } a:hover { text-decoration:underline; }
+a.wiki { color:var(--acento); } a.wiki.falta { opacity:.6; text-decoration:underline dotted; }
+a.tag { background:rgba(164,140,247,.14); color:var(--acento); border-radius:10px; padding:0 7px; font-size:.88em; }
+a.adjunto { color:var(--enlace); }
+code { font-family:"MONO",monospace; background:var(--caja); border-radius:4px; padding:1px 5px; font-size:.86em; }
+pre { background:var(--caja); border-radius:6px; padding:12px 14px; overflow-x:auto; position:relative; }
+pre code { background:none; padding:0; font-size:.84em; line-height:1.5; }
+pre .lang { position:absolute; right:10px; top:5px; font-size:11px; color:var(--tenue); }
+pre a.copiar { position:absolute; right:10px; bottom:5px; font-size:11px; opacity:0; }
+pre:hover a.copiar { opacity:1; }
+pre.mermaid { background:transparent; text-align:center; font-family:inherit; }
+.consulta .nota-consulta { font-size:.8em; color:var(--tenue); margin-top:1em; }
+.math { font-family:"MONO",monospace; color:var(--tenue); white-space:pre-wrap; margin:1em 0; }
+blockquote { border-left:3px solid var(--borde); margin:1em 0; padding:.1em 1em; color:#b8bac4; }
+.tabla { overflow-x:auto; margin:1em 0; width:max-content; max-width:min(calc(50vw + 360px), calc(100vw - 80px)); }
+table { border-collapse:collapse; }
+th,td { border:1px solid var(--borde); padding:5px 10px; vertical-align:top; }
+th { background:rgba(255,255,255,.04); text-align:left; }
+hr { border:none; border-top:1px solid var(--borde); margin:2em 0; }
+img,video { max-width:100%; border-radius:4px; }
+mark { background:rgba(227,179,65,.35); color:inherit; border-radius:2px; padding:0 2px; }
+ul,ol { padding-left:1.6em; margin:.5em 0; } li { margin:.12em 0; } ul.suelta>li,ol.suelta>li { margin:.45em 0; }
+li.tarea { list-style:none; position:relative; }
+a.caja { position:absolute; left:-23px; top:.36em; width:13px; height:13px; border:1.5px solid var(--tenue); border-radius:4px;
+         text-align:center; line-height:13px; font-size:10px; color:#16161c; text-decoration:none; font-weight:bold; }
+a.caja:hover { border-color:var(--acento); text-decoration:none; }
+a.caja.hecha { background:var(--acento); border-color:var(--acento); }
+li.hecha>.t { color:var(--tenue); text-decoration:line-through; }
+.callout { border-left:3px solid var(--c); background:var(--cf); border-radius:6px; padding:9px 14px; margin:1em 0; }
+.callout>.titulo { color:var(--c); font-weight:600; cursor:default; }
+details.callout>summary { cursor:pointer; list-style:none; }
+details.callout>summary::-webkit-details-marker { display:none; }
+details.callout>summary::after { content:" ▸"; } details.callout[open]>summary::after { content:" ▾"; }
+.callout .ico { margin-right:.45em; }
+.callout .cuerpo>:first-child { margin-top:.35em; } .callout .cuerpo>:last-child { margin-bottom:0; }
+table.propiedades { margin:0 0 1.6em; font-size:.9em; }
+table.propiedades th,table.propiedades td { border:none; background:none; padding:2px 14px 2px 0; font-weight:normal; }
+table.propiedades th { color:var(--tenue); min-width:110px; }
+table.propiedades .valor + .valor::before { content:", "; color:var(--tenue); }
+table.propiedades .nada { color:var(--tenue); }
+.incrustada { border-left:2px solid var(--acento); padding:2px 0 2px 14px; margin:1em 0; }
+.incrustada>.titulo-inc { font-size:.85em; color:var(--tenue); }
+sup.pie { color:var(--tenue); }
+.entrantes { max-width:800px; margin:3em auto 0; border-top:1px solid var(--borde); padding-top:1em; font-size:.9em; }
+.entrantes h4 { margin:0 0 .5em; color:var(--tenue); font-weight:600; }
+.entrantes a { display:block; padding:2px 0; }
+.entrantes .carpeta { color:var(--tenue); font-size:.85em; margin-left:.6em; }
+.dv { margin:1em 0; }
+.dv .dv-nulo, .dv .dv-cuenta { color:var(--tenue); }
+.dv ul.dv-lista { margin:0; padding-left:1.1em; }
+.dv tr.dv-grupo td { background:rgba(164,140,247,.08); font-weight:600; }
+.dv .dv-titulo-grupo { font-weight:600; margin:.9em 0 .1em; }
+.dv .dv-vacio { color:var(--tenue); font-style:italic; }
+.dv-error { border-left:3px solid #e5534b; background:rgba(229,83,75,.08); padding:8px 12px; border-radius:6px; font-size:.9em; margin:1em 0; }
+.dv-error pre { margin:.5em 0 0; }
+.imagen-sola { text-align:center; } .imagen-sola img { max-height:85vh; }
+.token.comment,.token.prolog,.token.doctype,.token.cdata { color:#6c7086; font-style:italic; }
+.token.punctuation { color:#9399b2; }
+.token.property,.token.tag,.token.constant,.token.symbol,.token.deleted { color:#f38ba8; }
+.token.boolean,.token.number { color:#fab387; }
+.token.selector,.token.attr-name,.token.string,.token.char,.token.builtin,.token.inserted { color:#a6e3a1; }
+.token.operator,.token.entity,.token.url { color:#89dceb; }
+.token.atrule,.token.attr-value,.token.keyword { color:#cba6f7; }
+.token.function,.token.class-name { color:#89b4fa; }
+.token.regex,.token.important,.token.variable { color:#f9e2af; }
+"""
+
+JS_NOTA = """
+(function(){
+var b=document.body;
+var post=function(o){try{window.webkit.messageHandlers.orq.postMessage(JSON.stringify(o));}catch(e){}};
+var alto=function(){return Math.max(1,document.documentElement.scrollHeight-window.innerHeight);};
+var ir=function(){
+  var a=b.dataset.ancla;
+  if(a){var e=document.getElementById(a);if(e){e.scrollIntoView();return;}}
+  var f=parseFloat(b.dataset.frac||'0');if(f>0)window.scrollTo(0,f*alto());
+};
+var t=null;
+window.addEventListener('scroll',function(){clearTimeout(t);t=setTimeout(function(){post({t:'y',f:window.scrollY/alto()});},120);});
+document.addEventListener('selectionchange',function(){post({t:'sel',s:String(window.getSelection()||'')});});
+if(window.Prism){try{Prism.highlightAll();}catch(e){}}
+ir();
+if(window.mermaid){try{
+  mermaid.initialize({startOnLoad:false,theme:'dark',securityLevel:'strict'});
+  mermaid.run({querySelector:'pre.mermaid'}).then(function(){ir();post({t:'mermaid',ok:true});},function(){ir();post({t:'mermaid',ok:false});});
+}catch(e){post({t:'mermaid',ok:false});}}
+post({t:'listo'});
+})();
+"""
+
+
+def icono_archivo(rel):
+    ext = os.path.splitext(rel)[1].lower()
+    if ext == ".md":
+        return "text-x-generic-symbolic"
+    if ext in EXT_IMAGEN:
+        return "image-x-generic-symbolic"
+    if ext == ".canvas":
+        return "x-office-drawing-symbolic"
+    return "x-office-document-symbolic"
+
+
+
+class Notas:
+    """La vista de Notas: tu vault de Obsidian para leer y editar, en lugar de las terminales o al costado."""
+
+    def __init__(self, app):
+        self.app = app
+        self.boveda = None
+        self.vault_guardado = None
+        self.rel = None               # archivo abierto (relativo al vault)
+        self.disco = None             # (mtime, texto) de la nota tal como está en el disco
+        self.editando = False
+        self.sucio = False            # hay cambios del editor que todavía no se escribieron
+        self.cargando = False
+        self.sincronizando = False
+        self.aceptando = False
+        self.historial, self.adelante = [], []
+        self.posiciones = {}          # nota → hasta dónde la leíste (fracción del scroll)
+        self.frac = 0.0
+        self.seleccion = ""
+        self.ultimo_md = None
+        self.recientes = []
+        self.expandidas = set()
+        self.filas = {}               # ruta → camino en el árbol
+        self.pila_deshacer, self.pila_rehacer = [], []
+        self.aplicando = False
+        self.t_guardar = self.t_resaltar = self.t_buscar = None
+        self.gen_busqueda = 0
+        self.escaneando = False
+        self.preparado = False
+        self.libs = {}
+        self.web = None
+        self.uri_doc = None
+        self.resaltar_al_cargar = None
+        self.modo, self.modo_previo = "oculto", "completo"
+        self.arbol_en = {"completo": True, "costado": False}
+        self.ancho_arbol = 260
+        self.pos_costado = None
+        self.pendiente = None         # nota que se abre cuando termina de leer el vault
+        self.editar_al_abrir = False
+        self._crear_widgets()
+
+    # --- widgets ---
+    @staticmethod
+    def _icono(nombre, ayuda, al_clic):
+        b = Gtk.Button.new_from_icon_name(nombre, Gtk.IconSize.BUTTON)
+        b.set_tooltip_text(ayuda)
+        b.set_relief(Gtk.ReliefStyle.NONE)
+        b.connect("clicked", al_clic)
+        return b
+
+    def _crear_widgets(self):
+        self.caja = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        self.caja.get_style_context().add_class("notas")
+        self.caja.set_no_show_all(True)
+
+        barra = Gtk.Box(spacing=4)
+        barra.get_style_context().add_class("barra-proyecto")
+        self.btn_arbol = Gtk.ToggleButton(image=Gtk.Image.new_from_icon_name("view-list-symbolic", Gtk.IconSize.BUTTON),
+                                          active=True, tooltip_text="Mostrar u ocultar la lista de notas")
+        self.btn_arbol.connect("toggled", lambda b: self._poner_arbol(b.get_active()))
+        self.btn_atras = self._icono("go-previous-symbolic", "Atrás (Alt+←)", lambda *_: self.navegar(-1))
+        self.btn_adelante = self._icono("go-next-symbolic", "Adelante (Alt+→)", lambda *_: self.navegar(1))
+        self.lbl_ruta = Gtk.Label(xalign=0, ellipsize=Pango.EllipsizeMode.START, margin_start=6)
+        self.lbl_estado = Gtk.Label(margin_end=4)
+        self.lbl_estado.get_style_context().add_class("info-git")
+        modos = Gtk.Box()
+        modos.get_style_context().add_class("linked")
+        self.btn_leer = Gtk.RadioButton.new_with_label_from_widget(None, "Leer")
+        self.btn_editar = Gtk.RadioButton.new_with_label_from_widget(self.btn_leer, "Editar")
+        for b, ayuda in ((self.btn_leer, "Ver la nota con formato (Ctrl+E)"),
+                         (self.btn_editar, "Editar el texto (Ctrl+E). Se guarda solo.")):
+            b.set_mode(False)
+            b.set_tooltip_text(ayuda)
+            modos.pack_start(b, False, False, 0)
+        self.btn_editar.connect("toggled", lambda b: self.sincronizando or self.poner_edicion(b.get_active()))
+        self.btn_claude = Gtk.Button(label="✨ A Claude", tooltip_text="Pasarle esta nota (o lo que marcaste) a un Claude abierto")
+        self.btn_claude.connect("clicked", self._menu_claude)
+        self.btn_nueva = Gtk.Button(label="+ Nota", tooltip_text="Nueva nota (Ctrl+N)")
+        self.btn_nueva.connect("clicked", lambda *_: self.dialogo_nueva())
+        self.btn_mas = Gtk.Button(image=Gtk.Image.new_from_icon_name("view-more-symbolic", Gtk.IconSize.BUTTON),
+                                  tooltip_text="Más opciones")
+        self.btn_mas.connect("clicked", self._menu_mas)
+        self.btn_esquema = self._icono("view-list-bullet-symbolic", "Esquema: los títulos de la nota", self._mostrar_esquema)
+        self.btn_buscar_nota = self._icono("edit-find-symbolic", "Buscar en esta nota (Ctrl+F)", lambda *_: self.abrir_busqueda_nota())
+        self.btn_costado = Gtk.ToggleButton(image=Gtk.Image.new_from_icon_name("view-dual-symbolic", Gtk.IconSize.BUTTON),
+                                            tooltip_text="Notas al costado de las terminales, o en toda la ventana")
+        self.btn_costado.connect("toggled", lambda b: self.sincronizando or self.modo == "oculto" or
+                                 self.poner_modo("costado" if b.get_active() else "completo"))
+        cerrar = self._icono("window-close-symbolic", "Volver a las terminales (Ctrl+Shift+M)", lambda *_: self.poner_modo("oculto"))
+        for w in (self.btn_arbol, self.btn_atras, self.btn_adelante):
+            barra.pack_start(w, False, False, 0)
+        barra.pack_start(self.lbl_ruta, True, True, 0)
+        for w in (cerrar, self.btn_costado, self.btn_mas, self.btn_nueva, self.btn_claude, modos, self.btn_buscar_nota,
+                  self.btn_esquema, self.lbl_estado):
+            barra.pack_end(w, False, False, 0)
+        self.caja.pack_start(barra, False, False, 0)
+        # Angosta (al costado de las terminales): los botones se achican para que se vea el nombre de la nota
+        self.compacta = False
+        self.caja.connect("size-allocate", lambda w, a: self._ajustar_barra(a.width))
+
+        # Izquierda: buscador + árbol del vault (o resultados de la búsqueda)
+        self.lateral = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        self.lateral.get_style_context().add_class("lateral-notas")
+        self.lateral.set_size_request(170, -1)
+        self.buscar = Gtk.SearchEntry(placeholder_text="Buscar notas…  (#etiqueta)", margin=6)
+        self.buscar.connect("search-changed", self._al_buscar)
+        self.buscar.connect("activate", lambda *_: self._abrir_resultado())
+        self.buscar.connect("stop-search", lambda e: e.set_text(""))
+        self.buscar.connect("key-press-event", self._tecla_buscar)
+        self.lado = Gtk.Stack()
+        self.modelo = Gtk.TreeStore(str, str, str, bool)   # icono, nombre (markup), ruta relativa, es carpeta
+        self.arbol = Gtk.TreeView(model=self.modelo, headers_visible=False, enable_search=False)
+        columna = Gtk.TreeViewColumn()
+        icono = Gtk.CellRendererPixbuf()
+        texto = Gtk.CellRendererText(ellipsize=Pango.EllipsizeMode.END)
+        columna.pack_start(icono, False)
+        columna.pack_start(texto, True)
+        columna.add_attribute(icono, "icon-name", 0)
+        columna.add_attribute(texto, "markup", 1)
+        self.arbol.append_column(columna)
+        self.arbol.connect("button-press-event", self._click_arbol)
+        self.arbol.connect("row-activated", self._fila_activada)
+        self.arbol.connect("row-expanded", lambda a, it, p: self.expandidas.add(self.modelo[it][2]))
+        self.arbol.connect("row-collapsed", lambda a, it, p: self.expandidas.discard(self.modelo[it][2]))
+        scroll = Gtk.ScrolledWindow()
+        scroll.add(self.arbol)
+        self.lado.add_named(scroll, "arbol")
+        self.resultados = Gtk.ListBox(activate_on_single_click=True)
+        self.resultados.connect("row-activated", lambda lista, fila: self._abrir_resultado(fila))
+        scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
+        scroll.add(self.resultados)
+        self.lado.add_named(scroll, "resultados")
+        self.lbl_cuenta = Gtk.Label(xalign=0, margin=6, ellipsize=Pango.EllipsizeMode.END)
+        self.lbl_cuenta.get_style_context().add_class("info-git")
+        self.lateral.pack_start(self.buscar, False, False, 0)
+        self.lateral.pack_start(self.lado, True, True, 0)
+        self.lateral.pack_start(self.lbl_cuenta, False, False, 0)
+
+        # Derecha: la nota (con formato o en el editor). Sin animación: si la ventana no está a la vista
+        # (Wayland no le da cuadros), una transición queda a medias y la nota se ve en blanco.
+        self.vistas = Gtk.Stack()
+        vacio = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, valign=Gtk.Align.CENTER, halign=Gtk.Align.CENTER)
+        self.lbl_vacio = Gtk.Label(justify=Gtk.Justification.CENTER, wrap=True)
+        self.lbl_vacio.get_style_context().add_class("vacio")
+        self.btn_elegir_vault = Gtk.Button(label="Elegir la carpeta de notas…")
+        self.btn_elegir_vault.connect("clicked", lambda *_: self.elegir_vault())
+        self.btn_elegir_vault.set_no_show_all(True)
+        vacio.pack_start(self.lbl_vacio, False, False, 0)
+        vacio.pack_start(self.btn_elegir_vault, False, False, 0)
+        self.vistas.add_named(vacio, "vacio")
+        self.zona_leer = Gtk.Box()   # el visor web se crea la primera vez que hace falta
+        self.vistas.add_named(self.zona_leer, "leer")
+        self.texto = Gtk.TextView(wrap_mode=Gtk.WrapMode.WORD_CHAR, left_margin=34, right_margin=34, top_margin=22,
+                                  bottom_margin=80, pixels_below_lines=3)
+        self.texto.get_style_context().add_class("editor-nota")
+        self.scroll_editor = Gtk.ScrolledWindow()
+        self.scroll_editor.add(self.texto)
+        self.vistas.add_named(self.scroll_editor, "editar")
+
+        self.division = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL)
+        self.division.pack1(self.lateral, False, False)
+        self.barra_buscar = Gtk.Box(spacing=4)
+        self.barra_buscar.get_style_context().add_class("barra-busqueda")
+        self.barra_buscar.set_no_show_all(True)
+        self.e_buscar_nota = Gtk.SearchEntry(placeholder_text="Buscar en esta nota", width_chars=26)
+        self.e_buscar_nota.connect("search-changed", lambda e: self._buscar_en_nota(0))
+        self.e_buscar_nota.connect("activate", lambda e: self._buscar_en_nota(1))
+        self.e_buscar_nota.connect("stop-search", lambda e: self.cerrar_busqueda_nota())
+        self.e_buscar_nota.connect("key-press-event", self._tecla_buscar_nota)
+        self.lbl_buscar_nota = Gtk.Label(margin_start=4)
+        self.lbl_buscar_nota.get_style_context().add_class("info-git")
+        self.barra_buscar.pack_start(self.e_buscar_nota, False, False, 0)
+        self.barra_buscar.pack_start(self._icono("go-up-symbolic", "Anterior (Shift+Enter)", lambda *_: self._buscar_en_nota(-1)), False, False, 0)
+        self.barra_buscar.pack_start(self._icono("go-down-symbolic", "Siguiente (Enter)", lambda *_: self._buscar_en_nota(1)), False, False, 0)
+        self.barra_buscar.pack_start(self.lbl_buscar_nota, False, False, 0)
+        self.barra_buscar.pack_end(self._icono("window-close-symbolic", "Cerrar (Esc)", lambda *_: self.cerrar_busqueda_nota()), False, False, 0)
+        derecha = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        derecha.pack_start(self.barra_buscar, False, False, 0)
+        derecha.pack_start(self.vistas, True, True, 0)
+        self.division.pack2(derecha, True, False)
+        self.caja.pack_start(self.division, True, True, 0)
+        self._preparar_editor()
+
+    def _ajustar_barra(self, ancho):
+        compacta = ancho < 780 if not self.compacta else ancho < 840   # con margen, para que no titile
+        if compacta != self.compacta:
+            self.compacta = compacta
+            GLib.idle_add(self._poner_barra_compacta, compacta)
+
+    def _poner_barra_compacta(self, compacta):
+        self.btn_claude.set_label("✨" if compacta else "✨ A Claude")
+        self.btn_nueva.set_label("+" if compacta else "+ Nota")
+        self.lbl_estado.set_visible(not compacta)
+        return False
+
+    def _preparar_editor(self):
+        fuente = Pango.FontDescription.from_string(self.app.fuente)
+        familia = fuente.get_family() or "Monospace"
+        tam = max(9, fuente.get_size() // Pango.SCALE) if fuente.get_size() else 11
+        pintar(self.texto, f"textview {{ font-family: \"{familia}\"; font-size: {tam}pt; }} "
+                           "textview text { background-color: #1b1b22; color: #dcdde3; caret-color: #a48cf7; }")
+        buf = self.texto.get_buffer()
+        for nivel, escala in zip(range(1, 7), (1.45, 1.28, 1.15, 1.06, 1.0, 1.0)):
+            buf.create_tag(f"h{nivel}", weight=Pango.Weight.BOLD, scale=escala, foreground="#f3f3f8")
+        buf.create_tag("negrita", weight=Pango.Weight.BOLD)
+        buf.create_tag("cursiva", style=Pango.Style.ITALIC)
+        buf.create_tag("tachado", strikethrough=True)
+        buf.create_tag("resaltado", background="#4a3f1e")
+        buf.create_tag("codigo", foreground="#f5c2e7", background="#24252e")
+        buf.create_tag("bloque", foreground="#c6c8d1", paragraph_background="#202129")
+        buf.create_tag("enlace", foreground="#a48cf7")
+        buf.create_tag("url", foreground="#8ab4f8", underline=Pango.Underline.SINGLE)
+        buf.create_tag("etiqueta", foreground="#a48cf7")
+        buf.create_tag("marca", foreground="#a48cf7", weight=Pango.Weight.BOLD)
+        buf.create_tag("cita", foreground="#b8bac4", style=Pango.Style.ITALIC)
+        buf.create_tag("hecha", foreground="#7c7f8c", strikethrough=True)
+        buf.create_tag("tenue", foreground="#7c7f8c")
+        buf.create_tag("encontrado", background="#6b5414")
+        buf.connect("changed", self._al_cambiar)
+        buf.connect("insert-text", self._al_insertar)
+        buf.connect("delete-range", self._al_borrar)
+        self.texto.connect("key-press-event", self._tecla_editor)
+        # Al escribir [[ aparece una lista de notas para enlazar
+        self.pop_enlace = Gtk.Popover(relative_to=self.texto, modal=False, position=Gtk.PositionType.BOTTOM)
+        self.lista_enlace = Gtk.ListBox(selection_mode=Gtk.SelectionMode.BROWSE, can_focus=False)
+        self.lista_enlace.connect("row-activated", lambda lista, fila: self._aceptar_enlace(fila.rel))
+        self.pop_enlace.add(self.lista_enlace)
+
+    def _asegurar_web(self):
+        """El visor de notas (WebKit). Se crea recién cuando hace falta."""
+        if self.web or not WebKit2:
+            return self.web
+        contexto = WebKit2.WebContext.get_default()
+        try:
+            contexto.set_cache_model(WebKit2.CacheModel.DOCUMENT_VIEWER)
+            if contexto.get_sandbox_enabled():
+                for ruta in (self.boveda.raiz if self.boveda else None, str(CACHE)):
+                    if ruta:
+                        contexto.add_path_to_sandbox(ruta, True)
+        except (AttributeError, GLib.Error):
+            pass
+        self.ucm = WebKit2.UserContentManager()
+        self.ucm.connect("script-message-received::orq", self._mensaje_web)
+        self.ucm.register_script_message_handler("orq")
+        self.web = WebKit2.WebView.new_with_user_content_manager(self.ucm)
+        ajustes = self.web.get_settings()
+        ajustes.set_enable_javascript(True)    # solo corre lo nuestro: el HTML de las notas se limpia antes
+        ajustes.set_allow_file_access_from_file_urls(True)
+        ajustes.set_enable_developer_extras(False)
+        ajustes.set_enable_write_console_messages_to_stdout(False)
+        fondo = Gdk.RGBA()
+        fondo.parse("#1b1b22")
+        self.web.set_background_color(fondo)
+        self.web.connect("decide-policy", self._politica)
+        self.web.connect("context-menu", self._menu_web)
+        self.web.connect("load-changed", self._al_cargar)
+        self.web.connect("button-press-event", self._botones_raton)
+        self.zona_leer.pack_start(self.web, True, True, 0)
+        self.web.show()
+        return self.web
+
+    # --- mostrar / ocultar ---
+    def poner_modo(self, modo):
+        """oculto: solo terminales · completo: las notas ocupan todo · costado: notas al lado de las terminales."""
+        if modo == self.modo:
+            return
+        if self.modo == "costado":
+            self.pos_costado = self.app.principal.get_position()
+        if modo == "oculto":
+            self.guardar_nota()
+            self.pop_enlace.hide()
+            self.caja.hide()
+            self.app.cuerpo.show()
+            self.modo = modo
+        else:
+            self.modo = self.modo_previo = modo
+            self._preparar()
+            self.caja.show()
+            self.app.cuerpo.set_visible(modo == "costado")
+            if modo == "costado":
+                ancho = self.app.principal.get_allocated_width()
+                self.app.principal.set_position(self.pos_costado or max(300, int(ancho * 0.55)))
+            self._aplicar_arbol()
+        self.sincronizando = True
+        self.app.boton_notas.set_active(modo != "oculto")
+        self.btn_costado.set_active(modo == "costado")
+        self.sincronizando = False
+        self.app.sesion_cambiada()
+
+    def alternar(self):
+        if self.modo != "oculto":
+            return self.poner_modo("oculto")
+        self.poner_modo(self.modo_previo)
+        self.enfocar()
+
+    def enfocar(self):
+        if self.editando:
+            self.texto.grab_focus()
+        elif self.rel and self.web:
+            self.web.grab_focus()
+        else:
+            self.enfocar_busqueda()
+
+    def enfocar_busqueda(self):
+        if not self.lateral.get_visible():
+            self.btn_arbol.set_active(True)
+        self.buscar.grab_focus()
+        self.buscar.select_region(0, -1)
+
+    def _poner_arbol(self, visible):
+        if self.sincronizando:
+            return
+        if self.modo in self.arbol_en:
+            self.arbol_en[self.modo] = visible
+        self.lateral.set_visible(visible)
+        self.app.sesion_cambiada()
+
+    def _aplicar_arbol(self):
+        visible = self.arbol_en.get(self.modo, True)
+        self.sincronizando = True
+        self.btn_arbol.set_active(visible)
+        self.sincronizando = False
+        self.lateral.set_visible(visible)
+
+    def tiene_foco(self):
+        foco = self.app.win.get_focus() if self.app.win else None
+        return self.modo != "oculto" and foco is not None and (foco is self.caja or foco.is_ancestor(self.caja))
+
+    def _preparar(self):
+        """La primera vez que se muestran las notas: lee el vault y prepara Mermaid y Prism."""
+        if self.preparado:
+            return
+        self.preparado = True
+        self.caja.set_no_show_all(False)
+        self.caja.show_all()
+        self.division.set_position(self.ancho_arbol)
+        threading.Thread(target=lambda: GLib.idle_add(self._libs_listas, bibliotecas_obsidian()), daemon=True).start()
+        raiz = self.vault_guardado if self.vault_guardado and os.path.isdir(self.vault_guardado) else None
+        raiz = raiz or next(iter(vaults_obsidian()), None)
+        if raiz:
+            self.usar_vault(raiz, abrir=self.pendiente)
+        else:
+            self._actualizar_cabecera()
+            self._mostrar_vacio("No encontré un vault de Obsidian.\nElige la carpeta donde tienes tus notas (.md).", elegir=True)
+
+    def _libs_listas(self, libs):
+        self.libs = libs
+        md = self.ultimo_md
+        if self.rel and not self.editando and md and (md.usa_mermaid or md.usa_codigo):
+            self.render(frac=self.frac)   # ahora sí con diagramas y colores
+        return False
+
+    # --- el vault ---
+    def usar_vault(self, raiz, abrir=None):
+        if not self.guardar_nota():
+            return
+        self.boveda = Boveda(raiz)
+        self.vault_guardado = self.boveda.raiz
+        self.rel = self.disco = None
+        self.historial.clear()
+        self.adelante.clear()
+        self.modelo.clear()
+        self.filas = {}
+        self.pendiente = abrir
+        self._actualizar_cabecera()
+        self._mostrar_vacio("Leyendo tus notas…")
+        self.lbl_cuenta.set_text("Leyendo el vault…")
+        self.escanear()
+        self.app.sesion_cambiada()
+
+    def elegir_vault(self):
+        d = Gtk.FileChooserDialog(title="La carpeta de tus notas", transient_for=self.app.win,
+                                  action=Gtk.FileChooserAction.SELECT_FOLDER)
+        d.add_buttons("Cancelar", Gtk.ResponseType.CANCEL, "Usar esta carpeta", Gtk.ResponseType.OK)
+        if self.boveda:
+            d.set_current_folder(self.boveda.raiz)
+        if d.run() == Gtk.ResponseType.OK and d.get_filename():
+            self.usar_vault(d.get_filename())
+        d.destroy()
+
+    def escanear(self):
+        if self.escaneando or not self.boveda:
+            return
+        self.escaneando = True
+        boveda = self.boveda
+
+        def trabajo():
+            try:
+                nuevo = boveda.escanear()
+            except Exception:
+                nuevo = None
+            GLib.idle_add(self._escaneado, boveda, nuevo)
+
+        threading.Thread(target=trabajo, daemon=True).start()
+
+    def escanear_ya(self):
+        """Lo mismo pero sin hilo: para justo después de crear o borrar una nota."""
+        self.boveda.i = self.boveda.escanear()
+        self._llenar_arbol()
+        self._contar()
+
+    def _escaneado(self, boveda, nuevo):
+        self.escaneando = False
+        if boveda is not self.boveda or nuevo is None:
+            return False
+        antes = boveda.i
+        boveda.i = nuevo
+        if nuevo.firma != antes.firma or not self.filas:
+            self._llenar_arbol()
+        self._contar()
+        if self.pendiente:
+            rel, self.pendiente = self.pendiente, None
+            if os.path.exists(boveda.ruta(rel)):
+                self.abrir(rel, historial=False)
+                if self.editar_al_abrir and self.es_nota():
+                    self.btn_editar.set_active(True)
+            else:
+                self._mostrar_vacio("Elige una nota de la lista, o busca arriba.")
+        elif not self.rel:
+            self._mostrar_vacio("Elige una nota de la lista, o busca arriba.")
+        elif self.es_nota() and not self.editando and antes.entrantes.get(self.rel) != nuevo.entrantes.get(self.rel):
+            self.render(frac=self.frac)   # cambió quién enlaza a esta nota
+        self.editar_al_abrir = False
+        return False
+
+    def _contar(self):
+        if self.boveda and not self.buscar.get_text().strip():
+            self.lbl_cuenta.set_text(f"{plural(len(self.boveda.i.notas), 'nota')} en {self.boveda.nombre}")
+
+    def tic(self, segundos):
+        """Cada segundo, desde la app: mira si la nota cambió afuera y, de vez en cuando, relee el vault."""
+        if self.modo == "oculto" or not self.boveda:
+            return
+        if segundos % 2 == 0:
+            self.vigilar()
+        if segundos % 30 == 0:
+            self.escanear()
+
+    # --- el árbol ---
+    def _llenar_arbol(self):
+        i = self.boveda.i
+        expandidas = set(self.expandidas)
+        self.modelo.clear()
+        self.filas = {}
+        hijos = {}
+        for c in i.carpetas:
+            hijos.setdefault(os.path.dirname(c), ([], []))[0].append(c)
+        for r in list(i.notas) + i.otros:
+            hijos.setdefault(os.path.dirname(r), ([], []))[1].append(r)
+
+        def llenar(carpeta, padre):
+            subcarpetas, archivos = hijos.get(carpeta, ([], []))
+            for c in sorted(subcarpetas, key=lambda x: os.path.basename(x).lower()):
+                it = self.modelo.append(padre, ["folder-symbolic", _esc(os.path.basename(c)), c, True])
+                self.filas[c] = self.modelo.get_path(it).to_string()
+                llenar(c, it)
+            for r in sorted(archivos, key=lambda x: os.path.basename(x).lower()):
+                nombre = os.path.basename(r)
+                marca = _esc(nombre[:-3]) if r.lower().endswith(".md") else f'<span alpha="50%">{_esc(nombre)}</span>'
+                it = self.modelo.append(padre, [icono_archivo(r), marca, r, False])
+                self.filas[r] = self.modelo.get_path(it).to_string()
+
+        llenar("", None)
+        self.expandidas = expandidas
+
+        def recorrer(it):
+            while it:
+                if self.modelo[it][3] and self.modelo[it][2] in expandidas:
+                    self.arbol.expand_row(self.modelo.get_path(it), False)
+                    recorrer(self.modelo.iter_children(it))
+                it = self.modelo.iter_next(it)
+
+        recorrer(self.modelo.get_iter_first())
+        if self.rel:
+            self._marcar_en_arbol(self.rel)
+
+    def _marcar_en_arbol(self, rel):
+        camino = self.filas.get(rel)
+        if not camino:
+            return
+        tp = Gtk.TreePath.new_from_string(camino)
+        if tp.get_depth() > 1:
+            padre = tp.copy()
+            padre.up()
+            self.arbol.expand_to_path(padre)
+        self.arbol.get_selection().select_path(tp)
+        self.arbol.scroll_to_cell(tp, None, False, 0, 0)
+
+    def _click_arbol(self, arbol, ev):
+        if ev.type != Gdk.EventType.BUTTON_PRESS:
+            return False
+        hit = arbol.get_path_at_pos(int(ev.x), int(ev.y))
+        if not hit:
+            return False
+        camino = hit[0]
+        fila = self.modelo[self.modelo.get_iter(camino)]
+        rel, carpeta = fila[2], fila[3]
+        if ev.button == 3:
+            arbol.get_selection().select_path(camino)
+            self._menu_arbol(ev, rel, carpeta)
+            return True
+        if ev.button == 1:
+            if carpeta:
+                if arbol.row_expanded(camino):
+                    arbol.collapse_row(camino)
+                else:
+                    arbol.expand_row(camino, False)
+                arbol.get_selection().select_path(camino)
+                return True
+            GLib.idle_add(lambda: self.abrir(rel) and False)
+        return False
+
+    def _fila_activada(self, arbol, camino, columna):
+        fila = self.modelo[self.modelo.get_iter(camino)]
+        if fila[3]:
+            arbol.collapse_row(camino) if arbol.row_expanded(camino) else arbol.expand_row(camino, False)
+        elif fila[2] != self.rel:
+            self.abrir(fila[2])
+
+    def _menu_arbol(self, ev, rel, carpeta):
+        menu = Gtk.Menu()
+
+        def item(texto, fn, activo=True):
+            i = Gtk.MenuItem(label=texto)
+            i.set_sensitive(activo)
+            i.connect("activate", lambda *_: fn())
+            menu.append(i)
+            return i
+
+        ruta = self.boveda.ruta(rel)
+        if carpeta:
+            item("Nueva nota en esta carpeta…", lambda: self.dialogo_nueva(carpeta=rel))
+            item("Abrir la carpeta", lambda: self.abrir_externo(Path(ruta).as_uri()))
+        else:
+            es_md = rel.lower().endswith(".md")
+            item("Abrir", lambda: self.abrir(rel))
+            if es_md:
+                sub = Gtk.Menu()
+                destinos = self._destinos_claude()
+                for p, panel in destinos:
+                    i = Gtk.MenuItem(label=self._nombre_proyecto(p))
+                    i.connect("activate", lambda _i, p=p, panel=panel: self.pasar_a_claude(p, panel, None, rel))
+                    sub.append(i)
+                mencionar = item("Mencionar en Claude", lambda: None, bool(destinos))
+                if destinos:
+                    mencionar.set_submenu(sub)
+                item("Abrir en Obsidian", lambda: self.abrir_en_obsidian(rel))
+            item("Copiar la ruta", lambda: self._copiar(ruta))
+            if rel.lower().endswith(".md"):
+                item("Renombrar o mover…", lambda: self.dialogo_renombrar(rel))
+            menu.append(Gtk.SeparatorMenuItem())
+            item("Mover a la papelera…", lambda: self.borrar(rel))
+        menu.show_all()
+        menu.attach_to_widget(self.arbol, None)
+        menu.popup_at_pointer(ev)
+        self.menu = menu
+
+    # --- abrir y mostrar notas ---
+    def es_nota(self, rel=None):
+        rel = rel or self.rel
+        return bool(rel) and rel.lower().endswith(".md")
+
+    def _ruta(self):
+        return self.boveda.ruta(self.rel)
+
+    def abrir(self, rel, ancla="", historial=True, resaltar=None):
+        if not self.boveda or not rel:
+            return
+        ext = os.path.splitext(rel)[1].lower()
+        if ext != ".md" and ext not in EXT_IMAGEN:
+            if ext == ".canvas":
+                return self.abrir_en_obsidian(rel)
+            return self.abrir_externo(Path(self.boveda.ruta(rel)).as_uri())
+        if rel == self.rel and not ancla and not resaltar and self.disco:
+            return
+        if not self.guardar_nota():
+            return
+        if self.rel and rel != self.rel:
+            self.posiciones[self.rel] = self.frac
+            if historial:
+                self.historial.append(self.rel)
+                self.adelante.clear()
+        self.rel = rel
+        self.frac = self.posiciones.get(rel, 0.0)
+        self.seleccion = ""
+        self.cerrar_busqueda_nota()
+        self.recientes = [rel] + [r for r in self.recientes if r != rel][:19]
+        if not self._cargar_disco():
+            self._actualizar_cabecera()
+            return self._mostrar_vacio("Esta nota ya no existe.")
+        if self.editando and self.es_nota():
+            self._cargar_editor()
+            self.vistas.set_visible_child_name("editar")
+            GLib.timeout_add(60, self._llevar_editor, self.frac)
+        else:
+            self.editando = False
+            self.render(ancla=ancla, frac=None if ancla else self.frac, resaltar=resaltar)
+        self._actualizar_cabecera()
+        self._marcar_en_arbol(rel)
+        self.app.sesion_cambiada()
+
+    def _cargar_disco(self):
+        if not self.es_nota():
+            self.disco = (0, "")
+            return os.path.exists(self._ruta())
+        try:
+            self.disco = (os.stat(self._ruta()).st_mtime, leer_texto(self._ruta()))
+        except OSError:
+            self.disco = None
+            return False
+        self.sucio = False
+        self._estado("")
+        return True
+
+    def _actualizar_cabecera(self):
+        if self.rel:
+            carpeta, nombre = os.path.split(self.rel)
+            nombre = nombre[:-3] if self.es_nota() else nombre
+            self.lbl_ruta.set_markup((f'<span alpha="55%">{_esc(carpeta)} / </span>' if carpeta else "") + f"<b>{_esc(nombre)}</b>")
+        else:
+            self.lbl_ruta.set_markup(f"<b>{_esc(self.boveda.nombre)}</b>" if self.boveda else "")
+        self.btn_atras.set_sensitive(bool(self.historial))
+        self.btn_adelante.set_sensitive(bool(self.adelante))
+        nota = self.es_nota() and self.disco is not None
+        for b in (self.btn_leer, self.btn_editar, self.btn_claude):
+            b.set_sensitive(nota)
+        self.btn_nueva.set_sensitive(bool(self.boveda))
+        self.sincronizando = True
+        (self.btn_editar if self.editando else self.btn_leer).set_active(True)
+        self.sincronizando = False
+
+    def _mostrar_vacio(self, texto, elegir=False):
+        self.lbl_vacio.set_text(texto)
+        self.btn_elegir_vault.set_visible(elegir)
+        self.vistas.set_visible_child_name("vacio")
+
+    def _estado(self, texto, aviso=False):
+        self.lbl_estado.set_text(texto)
+        ctx = self.lbl_estado.get_style_context()
+        (ctx.add_class if aviso else ctx.remove_class)("estado-atencion")
+
+    def render(self, ancla="", frac=None, resaltar=None):
+        """Muestra la nota con formato, como en Obsidian."""
+        if not self.rel or not self.disco:
+            return
+        if not self._asegurar_web():
+            return self._sin_webkit()
+        if self.es_nota():
+            md = Markdown(self.boveda, self.rel)
+            cuerpo = md.documento(self.disco[1])
+            self.ultimo_md = md
+            self.codigos = md.codigos
+            titulo = os.path.basename(self.rel)[:-3]
+        else:
+            md = self.ultimo_md = None
+            cuerpo = f'<div class="imagen-sola"><img src="{_attr(Path(self._ruta()).as_uri())}"></div>'
+            titulo = os.path.basename(self.rel)
+        html = self._pagina(titulo, cuerpo, md, ancla, frac)
+        self.uri_doc = Path(self._ruta()).as_uri()
+        self.resaltar_al_cargar = resaltar
+        self.web.get_find_controller().search_finish()
+        self.web.load_html(html, self.uri_doc)
+        self.vistas.set_visible_child_name("leer")
+
+    def _pagina(self, titulo, cuerpo, md, ancla, frac):
+        mono = Pango.FontDescription.from_string(self.app.fuente).get_family() or "monospace"
+        pie = ""
+        entrantes = sorted(self.boveda.i.entrantes.get(self.rel, ()), key=lambda r: os.path.basename(r).lower())
+        if entrantes:
+            enlaces = "".join(f'<a class="wiki" href="{_attr("orq:nota?" + urlencode({"r": r}))}">{_esc(os.path.basename(r)[:-3])}'
+                              f'<span class="carpeta">{_esc(os.path.dirname(r))}</span></a>' for r in entrantes)
+            pie = f'<section class="entrantes"><h4>Enlazan a esta nota ({len(entrantes)})</h4>{enlaces}</section>'
+        scripts = ""
+        if md and md.usa_codigo and "prism.min.js" in self.libs:
+            scripts += f'<script>window.Prism={{manual:true}};</script><script src="{_attr(self.libs["prism.min.js"].as_uri())}"></script>'
+        if md and md.usa_mermaid and "mermaid.min.js" in self.libs:
+            scripts += f'<script src="{_attr(self.libs["mermaid.min.js"].as_uri())}"></script>'
+        datos = f' data-ancla="{_attr(_slug(ancla) if ancla else "")}" data-frac="{round(frac, 5) if frac else ""}"'
+        return (f'<!doctype html><html><head><meta charset="utf-8"><style>{CSS_NOTA.replace("MONO", mono)}</style></head>'
+                f'<body{datos}><article><h1 class="titulo-nota">{_esc(titulo)}</h1>{cuerpo}</article>{pie}'
+                f"{scripts}<script>{JS_NOTA}</script></body></html>")
+
+    def _sin_webkit(self):
+        self._mostrar_vacio("Para ver las notas con formato falta WebKitGTK (paquete gir1.2-webkit2-4.1).\n"
+                            "Mientras tanto se abren para editar.")
+        if self.es_nota():
+            self.btn_editar.set_active(True)
+
+    def _al_cargar(self, web, evento):
+        if evento == WebKit2.LoadEvent.FINISHED and self.resaltar_al_cargar:
+            opciones = WebKit2.FindOptions.CASE_INSENSITIVE | WebKit2.FindOptions.WRAP_AROUND
+            web.get_find_controller().search(self.resaltar_al_cargar, opciones, 1000)
+            self.resaltar_al_cargar = None
+
+    def _mensaje_web(self, ucm, resultado):
+        try:
+            valor = resultado.get_js_value() if hasattr(resultado, "get_js_value") else resultado
+            datos = json.loads(valor.to_string())
+        except Exception:
+            return
+        if datos.get("t") == "y":
+            self.frac = max(0.0, min(1.0, float(datos.get("f") or 0)))
+        elif datos.get("t") == "sel":
+            self.seleccion = datos.get("s") or ""
+        elif datos.get("t") == "mermaid":
+            self.mermaid_ok = bool(datos.get("ok"))
+        elif datos.get("t") == "listo":
+            self.cargas = getattr(self, "cargas", 0) + 1
+
+    def _politica(self, web, decision, tipo):
+        if tipo not in (WebKit2.PolicyDecisionType.NAVIGATION_ACTION, WebKit2.PolicyDecisionType.NEW_WINDOW_ACTION):
+            return False
+        accion = decision.get_navigation_action()
+        uri = accion.get_request().get_uri()
+        if (tipo == WebKit2.PolicyDecisionType.NAVIGATION_ACTION
+                and accion.get_navigation_type() != WebKit2.NavigationType.LINK_CLICKED):
+            return False   # la carga de la propia nota
+        if self.uri_doc and "#" in uri and uri.split("#")[0] == self.uri_doc:
+            return False   # un enlace a un título de la misma nota
+        decision.ignore()
+        GLib.idle_add(lambda: self.seguir_enlace(uri) and False)
+        return True
+
+    def seguir_enlace(self, uri):
+        if uri.startswith("orq:"):
+            accion, _, consulta = uri[4:].partition("?")
+            q = {k: v[0] for k, v in parse_qs(consulta, keep_blank_values=True).items()}
+            if accion == "nota" and q.get("r"):
+                self.abrir(q["r"], q.get("a", ""))
+            elif accion == "crear" and q.get("n"):
+                self.crear_desde_enlace(q["n"], q.get("desde"))
+            elif accion == "tarea" and q.get("r"):
+                self.marcar_tarea(q["r"], int(q.get("l", -1)))
+            elif accion == "tag" and q.get("t"):
+                self.enfocar_busqueda()
+                self.buscar.set_text("#" + q["t"])
+            elif accion == "copiar":
+                i = int(q.get("i", -1))
+                if 0 <= i < len(self.codigos):
+                    self._copiar(self.codigos[i])
+                    self._estado("código copiado")
+        elif uri.startswith("file:"):
+            ruta = Gio.File.new_for_uri(uri.split("#")[0]).get_path()
+            rel = self.boveda.rel_de(ruta) if ruta else None
+            if rel and rel.lower().endswith(".md"):
+                self.abrir(rel, unquote(uri.partition("#")[2]))
+            elif rel and os.path.splitext(rel)[1].lower() in EXT_IMAGEN:
+                self.abrir(rel)
+            else:
+                self.abrir_externo(uri)
+        else:
+            self.abrir_externo(uri)
+
+    def abrir_externo(self, uri):
+        try:
+            Gtk.show_uri_on_window(self.app.win, uri, Gdk.CURRENT_TIME)
+        except GLib.Error as e:
+            self.app.aviso("No se pudo abrir", f"{uri}\n\n{e.message}")
+
+    def abrir_en_obsidian(self, rel=None):
+        rel = rel or self.rel
+        if self.boveda and rel:
+            self.abrir_externo("obsidian://open?" + urlencode({"vault": self.boveda.nombre, "file": rel}, quote_via=quote))
+
+    def _menu_web(self, web, menu, evento, hit):
+        acciones = WebKit2.ContextMenuAction
+        fuera = {getattr(acciones, n, None) for n in (
+            "RELOAD", "GO_BACK", "GO_FORWARD", "STOP", "OPEN_LINK", "OPEN_LINK_IN_NEW_WINDOW", "DOWNLOAD_LINK_TO_DISK",
+            "OPEN_IMAGE_IN_NEW_WINDOW", "DOWNLOAD_IMAGE_TO_DISK", "OPEN_FRAME_IN_NEW_WINDOW", "INSPECT_ELEMENT",
+            "OPEN_VIDEO_IN_NEW_WINDOW", "OPEN_AUDIO_IN_NEW_WINDOW", "DOWNLOAD_VIDEO_TO_DISK", "DOWNLOAD_AUDIO_TO_DISK")}
+        for item in list(menu.get_items()):
+            if item.get_stock_action() in fuera:
+                menu.remove(item)
+        return menu.get_n_items() == 0
+
+    def _botones_raton(self, widget, ev):
+        if ev.button in (8, 9):   # los botones de atrás / adelante del mouse
+            self.navegar(-1 if ev.button == 8 else 1)
+            return True
+        return False
+
+    def navegar(self, delta):
+        if delta < 0 and self.historial:
+            destino = self.historial.pop()
+            self.adelante.append(self.rel)
+        elif delta > 0 and self.adelante:
+            destino = self.adelante.pop()
+            self.historial.append(self.rel)
+        else:
+            return
+        self.abrir(destino, historial=False)
+
+    def vigilar(self):
+        """Si la nota cambió afuera (Obsidian, git, Claude), se actualiza sola."""
+        if not self.es_nota() or not self.disco:
+            return
+        try:
+            mtime = os.stat(self._ruta()).st_mtime
+        except OSError:
+            return self._estado("esta nota ya no existe en el disco", aviso=True)
+        if mtime == self.disco[0]:
+            return
+        try:
+            texto = leer_texto(self._ruta())
+        except OSError:
+            return
+        if texto == self.disco[1]:
+            self.disco = (mtime, texto)
+        elif not self.editando:
+            self.disco = (mtime, texto)
+            self.render(frac=self.frac)
+        elif not self.sucio:
+            buf = self.texto.get_buffer()
+            cursor = buf.get_iter_at_mark(buf.get_insert()).get_offset()
+            valor = self.scroll_editor.get_vadjustment().get_value()
+            self.disco = (mtime, texto)
+            self._cargar_editor(min(cursor, len(texto)))
+            GLib.idle_add(lambda: self.scroll_editor.get_vadjustment().set_value(valor) and False)
+            self._estado("actualizada desde afuera")
+        else:
+            self._estado("cambió afuera: al guardar te pregunto", aviso=True)
+
+    def marcar_tarea(self, rel, linea):
+        """Tildar o destildar una tarea (- [ ]) desde la vista con formato: se cambia esa línea del archivo."""
+        ruta = self.boveda.ruta(rel)
+        try:
+            texto = leer_texto(ruta)
+        except OSError:
+            return
+        lineas = texto.split("\n")
+        if not 0 <= linea < len(lineas):
+            return
+        m = re.match(r"^((?:\s*>)*\s*(?:[-*+]|\d+[.)])\s+\[)(.)(\].*)$", lineas[linea], re.S)
+        if not m:
+            return self.render(frac=self.frac)   # la nota cambió: se muestra como está ahora
+        lineas[linea] = m.group(1) + (" " if m.group(2) != " " else "x") + m.group(3)
+        escribir_texto(ruta, "\n".join(lineas))
+        self.boveda.refrescar(rel)
+        if rel == self.rel:
+            self._cargar_disco()
+        self.render(frac=self.frac)   # también si la tarea era de otra nota (una lista TASK de Dataview)
+
+    # --- esquema ---
+    def _titulos(self):
+        """Los títulos de la nota: (nivel, texto, id en la vista con formato, línea en el editor)."""
+        if self.editando:
+            buf = self.texto.get_buffer()
+            titulos, valla = [], None
+            for n, linea in enumerate(buf.get_text(buf.get_start_iter(), buf.get_end_iter(), True).split("\n")):
+                m = RE_VALLA.match(linea)
+                if m:
+                    valla = None if valla and m.group(2).startswith(valla) else (valla or m.group(2)[:3])
+                    continue
+                m = None if valla else RE_TITULO.match(linea)
+                if m and m.group(2):
+                    titulos.append((len(m.group(1)), re.sub(r"[*_`=~]|\[\[(?:[^\]|]*\|)?|\]\]", "", m.group(2)), None, n))
+            return titulos
+        md = self.ultimo_md
+        return [(nivel, texto, ident, None) for nivel, texto, ident in (md.titulos if md else [])]
+
+    def _mostrar_esquema(self, boton):
+        titulos = self._titulos()
+        pop = Gtk.Popover(relative_to=boton)
+        if not titulos:
+            pop.add(Gtk.Label(label="Esta nota no tiene títulos.", margin=12))
+        else:
+            minimo = min(t[0] for t in titulos)
+            lista = Gtk.ListBox(activate_on_single_click=True)
+            for nivel, texto, ident, linea in titulos:
+                fila = Gtk.ListBoxRow()
+                fila.destino = (ident, linea)
+                etiqueta = Gtk.Label(label=texto, xalign=0, ellipsize=Pango.EllipsizeMode.END, max_width_chars=50,
+                                     margin_start=8 + 16 * (nivel - minimo), margin_end=8, margin_top=3, margin_bottom=3)
+                if nivel == minimo:
+                    etiqueta.set_markup(f"<b>{_esc(texto)}</b>")
+                fila.add(etiqueta)
+                lista.add(fila)
+            lista.connect("row-activated", lambda l, f: (pop.popdown(), self.ir_a_titulo(*f.destino)))
+            scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, propagate_natural_height=True,
+                                        max_content_height=520, min_content_width=280)
+            scroll.add(lista)
+            pop.add(scroll)
+        pop.get_child().show_all()
+        pop.popup()
+        self.pop_esquema = pop
+
+    def ir_a_titulo(self, ident, linea):
+        if self.editando and linea is not None:
+            buf = self.texto.get_buffer()
+            it = buf.get_iter_at_line(linea)
+            buf.place_cursor(it)
+            self.texto.scroll_to_iter(it, 0, True, 0, 0.05)
+            self.texto.grab_focus()
+        elif ident and self.web:
+            self.web.evaluate_javascript(f"var e=document.getElementById({json.dumps(ident)});if(e)e.scrollIntoView();",
+                                         -1, None, None, None, None, None)
+
+    # --- buscar dentro de la nota ---
+    def abrir_busqueda_nota(self):
+        if not self.rel:
+            return
+        self.barra_buscar.set_no_show_all(False)
+        self.barra_buscar.show_all()
+        self.e_buscar_nota.grab_focus()
+        self.e_buscar_nota.select_region(0, -1)
+        if self.e_buscar_nota.get_text():
+            self._buscar_en_nota(0)
+
+    def cerrar_busqueda_nota(self):
+        if not self.barra_buscar.get_visible():
+            return
+        self.barra_buscar.hide()
+        if self.web:
+            self.web.get_find_controller().search_finish()
+        buf = self.texto.get_buffer()
+        buf.remove_tag_by_name("encontrado", buf.get_start_iter(), buf.get_end_iter())
+        self.enfocar()
+
+    def _tecla_buscar_nota(self, entrada, ev):
+        if ev.keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter) and ev.state & Gdk.ModifierType.SHIFT_MASK:
+            self._buscar_en_nota(-1)
+            return True
+        return False
+
+    def _buscar_en_nota(self, delta):
+        texto = self.e_buscar_nota.get_text()
+        if self.editando:
+            return self._buscar_en_editor(texto, delta)
+        if not self.web:
+            return
+        fc = self.web.get_find_controller()
+        if not getattr(self, "_fc_conectado", False):
+            fc.connect("counted-matches", lambda c, n: self._contar_en_nota(n))
+            fc.connect("failed-to-find-text", lambda c: self._contar_en_nota(0))
+            self._fc_conectado = True
+        if not texto:
+            fc.search_finish()
+            self.lbl_buscar_nota.set_text("")
+            return
+        opciones = WebKit2.FindOptions.CASE_INSENSITIVE | WebKit2.FindOptions.WRAP_AROUND
+        if delta == 0 or fc.get_search_text() != texto:
+            fc.search(texto, opciones, 10000)
+            fc.count_matches(texto, opciones, 10000)
+        elif delta > 0:
+            fc.search_next()
+        else:
+            fc.search_previous()
+
+    def _contar_en_nota(self, n):
+        self.lbl_buscar_nota.set_text(plural(n, "coincidencia") if n else "sin resultados")
+        ctx = self.lbl_buscar_nota.get_style_context()
+        (ctx.remove_class if n else ctx.add_class)("estado-atencion")
+
+    def _buscar_en_editor(self, texto, delta):
+        buf = self.texto.get_buffer()
+        buf.remove_tag_by_name("encontrado", buf.get_start_iter(), buf.get_end_iter())
+        if not texto:
+            self.lbl_buscar_nota.set_text("")
+            return
+        hallados, it = [], buf.get_start_iter()
+        while len(hallados) < 5000:
+            r = it.forward_search(texto, Gtk.TextSearchFlags.CASE_INSENSITIVE, None)
+            if not r:
+                break
+            buf.apply_tag_by_name("encontrado", r[0], r[1])
+            hallados.append((r[0].get_offset(), r[1].get_offset()))
+            it = r[1]
+        self._contar_en_nota(len(hallados))
+        if not hallados:
+            return
+        cursor = buf.get_iter_at_mark(buf.get_insert()).get_offset()
+        if delta > 0:
+            k = next((i for i, (a, _) in enumerate(hallados) if a >= cursor), 0)
+        elif delta < 0:
+            antes = [i for i, (_, b) in enumerate(hallados) if b < cursor]
+            k = antes[-1] if antes else len(hallados) - 1
+        else:
+            k = next((i for i, (a, _) in enumerate(hallados) if a >= cursor - len(texto)), 0)
+        a, b = hallados[k]
+        if delta < 0 and len(hallados) > 1 and buf.get_has_selection() and buf.get_selection_bounds()[0].get_offset() == a:
+            k = (k - 1) % len(hallados)
+            a, b = hallados[k]
+        buf.select_range(buf.get_iter_at_offset(b), buf.get_iter_at_offset(a))
+        self.texto.scroll_to_iter(buf.get_iter_at_offset(a), 0.1, False, 0, 0)
+        self.lbl_buscar_nota.set_text(f"{k + 1} de {len(hallados)}")
+
+    # --- editar ---
+    def poner_edicion(self, editar):
+        if editar == self.editando or not self.es_nota() or not self.disco:
+            return self._actualizar_cabecera()
+        if editar:
+            self.editando = True
+            self._cargar_editor()
+            self.vistas.set_visible_child_name("editar")
+            GLib.timeout_add(60, self._llevar_editor, self.frac)
+            self.texto.grab_focus()
+        else:
+            if not self.guardar_nota():
+                return self._actualizar_cabecera()
+            adj = self.scroll_editor.get_vadjustment()
+            frac = adj.get_value() / max(1, adj.get_upper() - adj.get_page_size())
+            self.editando = False
+            self.pop_enlace.hide()
+            self.frac = frac
+            self.render(frac=frac)
+            if self.web:
+                self.web.grab_focus()
+        self._actualizar_cabecera()
+        self.app.sesion_cambiada()
+
+    def _llevar_editor(self, frac):
+        """Abre el editor más o menos en la misma parte que estabas leyendo."""
+        adj = self.scroll_editor.get_vadjustment()
+        adj.set_value(frac * max(0, adj.get_upper() - adj.get_page_size()))
+        _, y = self.texto.window_to_buffer_coords(Gtk.TextWindowType.WIDGET, 0, 0)
+        ok, it = self.texto.get_iter_at_location(0, y + 4)
+        if ok and frac > 0:
+            self.texto.get_buffer().place_cursor(it)
+        return False
+
+    def _cargar_editor(self, cursor=None):
+        self.cargando = True
+        buf = self.texto.get_buffer()
+        buf.set_text(self.disco[1] if self.disco else "")
+        self.cargando = False
+        self.sucio = False
+        self.pila_deshacer.clear()
+        self.pila_rehacer.clear()
+        buf.place_cursor(buf.get_iter_at_offset(cursor) if cursor is not None else buf.get_start_iter())
+        self._resaltar()
+
+    def _al_cambiar(self, buf):
+        if self.cargando:
+            return
+        self.sucio = True
+        self._estado("sin guardar…")
+        if self.t_guardar:
+            GLib.source_remove(self.t_guardar)
+        self.t_guardar = GLib.timeout_add(900, self._autoguardar)
+        if not self.t_resaltar:
+            self.t_resaltar = GLib.timeout_add(180, self._resaltar)
+        if not self.aceptando:
+            self._revisar_enlace()
+
+    def _autoguardar(self):
+        self.t_guardar = None
+        self.guardar_nota()
+        return False
+
+    def guardar_nota(self, preguntar=True):
+        """Escribe lo que editaste. Si mientras tanto la nota cambió afuera, pregunta. False = no seguir."""
+        if self.t_guardar:
+            GLib.source_remove(self.t_guardar)
+            self.t_guardar = None
+        if not self.sucio or not self.rel or not self.boveda:
+            return True
+        ruta = self._ruta()
+        buf = self.texto.get_buffer()
+        nuevo = buf.get_text(buf.get_start_iter(), buf.get_end_iter(), True)
+        try:
+            afuera = leer_texto(ruta)
+        except OSError:
+            afuera = None
+        if afuera is not None and self.disco and afuera != self.disco[1] and afuera != nuevo:
+            if not preguntar:
+                # Saliendo de la app: no se pisa lo de afuera; lo tuyo queda en una copia al lado
+                base, _ = os.path.splitext(ruta)
+                escribir_texto(f"{base} (copia de Orquesta).md", nuevo)
+                self.sucio = False
+                return True
+            d = Gtk.MessageDialog(transient_for=self.app.win, modal=True, message_type=Gtk.MessageType.WARNING,
+                                  buttons=Gtk.ButtonsType.NONE,
+                                  text=f"«{os.path.basename(self.rel)[:-3]}» cambió afuera mientras la editabas")
+            d.format_secondary_text("Puede haber sido Obsidian, git o Claude. ¿Con qué versión te quedas?")
+            d.add_button("Cancelar", Gtk.ResponseType.CANCEL)
+            d.add_button("Usar la de afuera", 1)
+            d.add_button("Guardar la mía", 2).get_style_context().add_class("suggested-action")
+            r = d.run()
+            d.destroy()
+            if r == 1:
+                self.disco = (os.stat(ruta).st_mtime, afuera)
+                self._cargar_editor(min(buf.get_iter_at_mark(buf.get_insert()).get_offset(), len(afuera)))
+                self._estado("se usó la versión de afuera")
+                return True
+            if r != 2:
+                return False
+        try:
+            escribir_texto(ruta, nuevo)
+        except OSError as e:
+            self._estado("no se pudo guardar", aviso=True)
+            self.app.aviso("No se pudo guardar la nota", str(e))
+            return False
+        self.disco = (os.stat(ruta).st_mtime, nuevo)
+        self.sucio = False
+        self._estado("guardado")
+        self.boveda.refrescar(self.rel)
+        self.escanear()          # por si cambiaron los enlaces
+        return True
+
+    def _resaltar(self):
+        """Colores de Markdown en el editor: títulos, negritas, código, [[enlaces]], tareas…"""
+        self.t_resaltar = None
+        buf = self.texto.get_buffer()
+        inicio, fin = buf.get_bounds()
+        buf.remove_all_tags(inicio, fin)
+        texto = buf.get_text(inicio, fin, True)
+        if len(texto) > 400_000:
+            return False
+
+        def poner(tag, a, b):
+            if b > a:
+                buf.apply_tag_by_name(tag, buf.get_iter_at_offset(a), buf.get_iter_at_offset(b))
+
+        ocupado = []
+        m = re.match(r"---\n.*?\n---(?:\n|$)", texto, re.S)
+        if m:
+            poner("tenue", 0, m.end())
+            ocupado.append((0, m.end()))
+        for m in RE_CERCADO.finditer(texto):
+            poner("bloque", m.start(), m.end())
+            ocupado.append((m.start(), m.end()))
+        for m in re.finditer(r"%%.*?%%", texto, re.S):
+            poner("tenue", m.start(), m.end())
+            ocupado.append((m.start(), m.end()))
+
+        def libre(i):
+            return not any(a <= i < b for a, b in ocupado)
+
+        pos = 0
+        for linea in texto.split("\n"):
+            if libre(pos):
+                m = re.match(r"^(#{1,6}) ", linea)
+                if m:
+                    poner(f"h{len(m.group(1))}", pos, pos + len(linea))
+                    poner("marca", pos, pos + len(m.group(1)))
+                elif linea.lstrip().startswith(">"):
+                    poner("cita", pos, pos + len(linea))
+                m = re.match(r"^((?:\s*>)*\s*)([-*+]|\d+[.)])(\s+\[(.)\])?(?=\s|$)", linea)
+                if m:
+                    poner("marca", pos + m.start(2), pos + m.end(3 if m.group(3) else 2))
+                    if m.group(4) in ("x", "X"):
+                        poner("hecha", pos + m.end(), pos + len(linea))
+            pos += len(linea) + 1
+        reglas = [("codigo", r"`[^`\n]+`"), ("negrita", r"\*\*[^*\n]+\*\*|__[^_\n]+__"),
+                  ("cursiva", r"(?<![*\w])\*[^*\s][^*\n]*\*(?!\*)|(?<!\w)_[^_\s][^_\n]*_(?!\w)"),
+                  ("tachado", r"~~[^~\n]+~~"), ("resaltado", r"==[^=\n]+=="), ("enlace", r"!?\[\[[^\]\n]+\]\]"),
+                  ("url", URL), ("enlace", r"\[[^\]\n]+\]\([^)\n]+\)"), ("etiqueta", RE_TAG.pattern)]
+        for tag, patron in reglas:
+            for m in re.finditer(patron, texto, re.M):
+                if libre(m.start()):
+                    poner(tag, m.start(), m.end())
+        return False
+
+    # deshacer / rehacer (GtkTextView no lo trae)
+    def _al_insertar(self, buf, it, texto, largo):
+        if self.cargando or self.aplicando:
+            return
+        pos, ahora = it.get_offset(), time.time()
+        ult = self.pila_deshacer[-1] if self.pila_deshacer else None
+        if (ult and ult[0] == "i" and ult[1] + len(ult[2]) == pos and len(texto) == 1 and texto not in " \n\t"
+                and ahora - ult[3] < 1.5 and ult[2][-1:] not in (" ", "\n", "\t")):
+            self.pila_deshacer[-1] = ("i", ult[1], ult[2] + texto, ahora)
+        else:
+            self.pila_deshacer.append(("i", pos, texto, ahora))
+        del self.pila_deshacer[:-400]
+        self.pila_rehacer.clear()
+
+    def _al_borrar(self, buf, a, b):
+        if self.cargando or self.aplicando:
+            return
+        texto, pos, ahora = buf.get_text(a, b, True), a.get_offset(), time.time()
+        ult = self.pila_deshacer[-1] if self.pila_deshacer else None
+        if ult and ult[0] == "b" and len(texto) == 1 and ahora - ult[3] < 1.5 and ult[1] == b.get_offset():
+            self.pila_deshacer[-1] = ("b", pos, texto + ult[2], ahora)       # Retroceso varias veces
+        elif ult and ult[0] == "b" and len(texto) == 1 and ahora - ult[3] < 1.5 and ult[1] == pos:
+            self.pila_deshacer[-1] = ("b", pos, ult[2] + texto, ahora)       # Suprimir varias veces
+        else:
+            self.pila_deshacer.append(("b", pos, texto, ahora))
+        del self.pila_deshacer[:-400]
+        self.pila_rehacer.clear()
+
+    def deshacer(self):
+        if self.pila_deshacer:
+            op = self.pila_deshacer.pop()
+            self._aplicar(op, invertir=True)
+            self.pila_rehacer.append(op)
+
+    def rehacer(self):
+        if self.pila_rehacer:
+            op = self.pila_rehacer.pop()
+            self._aplicar(op, invertir=False)
+            self.pila_deshacer.append(op)
+
+    def _aplicar(self, op, invertir):
+        tipo, pos, texto, _ = op
+        buf = self.texto.get_buffer()
+        self.aplicando = True
+        if (tipo == "b") == invertir:
+            buf.insert(buf.get_iter_at_offset(pos), texto)
+            buf.place_cursor(buf.get_iter_at_offset(pos + len(texto)))
+        else:
+            buf.delete(buf.get_iter_at_offset(pos), buf.get_iter_at_offset(pos + len(texto)))
+            buf.place_cursor(buf.get_iter_at_offset(pos))
+        self.aplicando = False
+        self.texto.scroll_mark_onscreen(buf.get_insert())
+
+    def _tecla_editor(self, vista, ev):
+        ctrl, shift = Gdk.ModifierType.CONTROL_MASK, Gdk.ModifierType.SHIFT_MASK
+        mods = ev.state & (ctrl | shift | Gdk.ModifierType.MOD1_MASK)
+        k = ev.keyval
+        buf = vista.get_buffer()
+        if self.pop_enlace.get_visible():
+            filas = [f for f in self.lista_enlace.get_children()]
+            actual = self.lista_enlace.get_selected_row()
+            i = filas.index(actual) if actual in filas else 0
+            if k in (Gdk.KEY_Down, Gdk.KEY_Up) and filas:
+                self.lista_enlace.select_row(filas[(i + (1 if k == Gdk.KEY_Down else -1)) % len(filas)])
+                return True
+            if k in (Gdk.KEY_Return, Gdk.KEY_KP_Enter, Gdk.KEY_Tab) and filas:
+                self._aceptar_enlace(filas[i].rel)
+                return True
+            if k == Gdk.KEY_Escape:
+                self.pop_enlace.hide()
+                return True
+        kl = Gdk.keyval_to_lower(k)
+        if mods == ctrl and kl == Gdk.KEY_z:
+            self.deshacer()
+            return True
+        if (mods == ctrl | shift and kl == Gdk.KEY_z) or (mods == ctrl and kl == Gdk.KEY_y):
+            self.rehacer()
+            return True
+        if mods == ctrl and kl in (Gdk.KEY_b, Gdk.KEY_i):
+            self._envolver("**" if kl == Gdk.KEY_b else "*")
+            return True
+        it = buf.get_iter_at_mark(buf.get_insert())
+        inicio = it.copy()
+        inicio.set_line_offset(0)
+        antes = buf.get_text(inicio, it, True)
+        if k in (Gdk.KEY_Return, Gdk.KEY_KP_Enter) and not mods and not buf.get_has_selection():
+            # Enter en una lista sigue la lista; Enter en un ítem vacío la termina
+            m = re.match(r"^((?:\s*>)*\s*)([-*+]|(\d+)([.)]))(\s+)(\[.\]\s+)?(.*)$", antes)
+            if m:
+                if not m.group(7).strip():
+                    buf.delete(inicio, it)
+                    return True
+                marca = m.group(2) if not m.group(3) else f"{int(m.group(3)) + 1}{m.group(4)}"
+                buf.insert_at_cursor("\n" + m.group(1) + marca + m.group(5) + ("[ ] " if m.group(6) else ""))
+                vista.scroll_mark_onscreen(buf.get_insert())
+                return True
+        if k in (Gdk.KEY_Tab, Gdk.KEY_ISO_Left_Tab) and not (mods & ctrl):
+            fin = inicio.copy()
+            fin.forward_to_line_end()
+            if RE_ITEM.match(buf.get_text(inicio, fin, True).expandtabs(4)):
+                if k == Gdk.KEY_ISO_Left_Tab or mods & shift:
+                    linea = buf.get_text(inicio, fin, True)
+                    quitar = 1 if linea.startswith("\t") else min(4, _sangria(linea))
+                    if quitar:
+                        hasta = inicio.copy()
+                        hasta.forward_chars(quitar)
+                        buf.delete(inicio, hasta)
+                else:
+                    buf.insert(inicio, "\t")
+                return True
+        return False
+
+    def _envolver(self, marca):
+        buf = self.texto.get_buffer()
+        if buf.get_has_selection():
+            a, b = buf.get_selection_bounds()
+            texto = buf.get_text(a, b, True)
+            buf.begin_user_action()
+            buf.delete(a, b)
+            buf.insert(a, f"{marca}{texto}{marca}")
+            buf.end_user_action()
+        else:
+            buf.insert_at_cursor(marca * 2)
+            it = buf.get_iter_at_mark(buf.get_insert())
+            it.backward_chars(len(marca))
+            buf.place_cursor(it)
+
+    def _seleccion_editor(self):
+        buf = self.texto.get_buffer()
+        if not buf.get_has_selection():
+            return ""
+        a, b = buf.get_selection_bounds()
+        return buf.get_text(a, b, True)
+
+    # [[ para enlazar otra nota
+    def _revisar_enlace(self):
+        if not self.boveda or not self.editando:
+            return
+        buf = self.texto.get_buffer()
+        it = buf.get_iter_at_mark(buf.get_insert())
+        inicio = it.copy()
+        inicio.set_line_offset(0)
+        m = re.search(r"\[\[([^\[\]|#]*)$", buf.get_text(inicio, it, True))
+        if not m:
+            self.pop_enlace.hide()
+            return
+        q = m.group(1).lower().strip()
+        notas = self.boveda.i.notas
+        if q:
+            candidatas = sorted((r for r in notas if q in r.lower()),
+                                key=lambda r: (not os.path.basename(r).lower().startswith(q),
+                                               q not in os.path.basename(r).lower(), len(r)))[:8]
+        else:
+            candidatas = [r for r in self.recientes if r in notas and r != self.rel][:8]
+        if not candidatas:
+            self.pop_enlace.hide()
+            return
+        for f in self.lista_enlace.get_children():
+            f.destroy()
+        for rel in candidatas:
+            fila = Gtk.ListBoxRow(can_focus=False)
+            fila.rel = rel
+            caja = Gtk.Box(spacing=8, margin_start=6, margin_end=6, margin_top=2, margin_bottom=2)
+            nombre = Gtk.Label(label=os.path.basename(rel)[:-3], xalign=0)
+            carpeta = Gtk.Label(label=os.path.dirname(rel), xalign=0, ellipsize=Pango.EllipsizeMode.START, max_width_chars=40)
+            carpeta.get_style_context().add_class("info-git")
+            caja.pack_start(nombre, False, False, 0)
+            caja.pack_start(carpeta, True, True, 0)
+            fila.add(caja)
+            self.lista_enlace.add(fila)
+        self.lista_enlace.show_all()
+        self.lista_enlace.select_row(self.lista_enlace.get_row_at_index(0))
+        lugar = self.texto.get_iter_location(it)
+        x, y = self.texto.buffer_to_window_coords(Gtk.TextWindowType.WIDGET, lugar.x, lugar.y)
+        rect = Gdk.Rectangle()
+        rect.x, rect.y, rect.width, rect.height = x, y, 1, lugar.height
+        self.pop_enlace.set_pointing_to(rect)
+        self.pop_enlace.show()
+        if not self.texto.has_focus():
+            self.texto.grab_focus()
+
+    def _aceptar_enlace(self, rel):
+        buf = self.texto.get_buffer()
+        it = buf.get_iter_at_mark(buf.get_insert())
+        inicio = it.copy()
+        inicio.set_line_offset(0)
+        m = re.search(r"\[\[([^\[\]|#]*)$", buf.get_text(inicio, it, True))
+        self.pop_enlace.hide()
+        if not m:
+            return
+        nombre = os.path.basename(rel)[:-3]
+        if len(self.boveda.i.por_nombre.get(nombre.lower(), [])) > 1:
+            nombre = rel[:-3]    # hay otra nota con el mismo nombre: va la ruta
+        self.aceptando = True
+        desde = it.copy()
+        desde.backward_chars(len(m.group(1)))
+        buf.delete(desde, it)
+        buf.insert(desde, nombre)
+        sig = desde.copy()
+        sig.forward_chars(2)
+        if buf.get_text(desde, sig, True) == "]]":
+            desde = sig
+        else:
+            buf.insert(desde, "]]")
+        buf.place_cursor(desde)
+        self.aceptando = False
+
+    # --- buscar ---
+    def _al_buscar(self, entrada):
+        q = entrada.get_text().strip()
+        self.gen_busqueda += 1
+        if self.t_buscar:
+            GLib.source_remove(self.t_buscar)
+            self.t_buscar = None
+        for f in self.resultados.get_children():
+            f.destroy()
+        if not q or not self.boveda:
+            self.lado.set_visible_child_name("arbol")
+            self._contar()
+            return
+        self.lado.set_visible_child_name("resultados")
+        i = self.boveda.i
+        if q.startswith("#") and len(q) > 1:
+            hallados = sorted(i.con_etiqueta(q[1:]), key=lambda r: os.path.basename(r).lower())
+            self.lbl_cuenta.set_text(f"{plural(len(hallados), 'nota')} con {q}")
+            for r in hallados[:300]:
+                self.resultados.add(self._fila_resultado(r))
+            return
+        palabras = q.lower().split()
+        nombres = [r for r in i.notas if all(p in r.lower() for p in palabras)]
+        nombres.sort(key=lambda r: (not os.path.basename(r).lower().startswith(palabras[0]),
+                                    palabras[0] not in os.path.basename(r).lower(), len(r)))
+        if nombres:
+            self.resultados.add(self._cabecera_resultados("Por nombre"))
+        for r in nombres[:50]:
+            self.resultados.add(self._fila_resultado(r))
+        self.lbl_cuenta.set_text("Buscando en el contenido…")
+        gen = self.gen_busqueda
+        self.t_buscar = GLib.timeout_add(220, self._buscar_contenido, q, gen, set(nombres[:50]))
+
+    def _buscar_contenido(self, q, gen, ya):
+        self.t_buscar = None
+        boveda, rels = self.boveda, list(self.boveda.i.notas)
+        palabras = q.lower().split()
+
+        def trabajo():
+            hallados = []
+            for rel in rels:
+                if gen != self.gen_busqueda:
+                    return
+                if rel in ya:
+                    continue
+                try:
+                    texto = leer_texto(boveda.ruta(rel))
+                except OSError:
+                    continue
+                bajo = texto.lower()
+                if all(p in bajo for p in palabras):
+                    k = bajo.find(palabras[0])
+                    trozo = re.sub(r"\s+", " ", texto[max(0, k - 50):k + 90])
+                    hallados.append((rel, trozo, bajo.count(palabras[0])))
+                    if len(hallados) >= 200:
+                        break
+            hallados.sort(key=lambda h: -h[2])
+            GLib.idle_add(self._mostrar_contenido, gen, palabras[0], hallados)
+
+        threading.Thread(target=trabajo, daemon=True).start()
+        return False
+
+    def _mostrar_contenido(self, gen, palabra, hallados):
+        if gen != self.gen_busqueda:
+            return False
+        if hallados:
+            self.resultados.add(self._cabecera_resultados("En el contenido"))
+        for rel, trozo, _ in hallados:
+            self.resultados.add(self._fila_resultado(rel, trozo, palabra))
+        total = sum(1 for f in self.resultados.get_children() if f.rel)
+        self.lbl_cuenta.set_text(plural(total, "resultado") if total else "Nada por aquí")
+        return False
+
+    def _cabecera_resultados(self, texto):
+        fila = Gtk.ListBoxRow(activatable=False, selectable=False)
+        fila.rel = None
+        etiqueta = Gtk.Label(xalign=0, margin_start=8, margin_top=6, margin_bottom=2)
+        etiqueta.set_markup(f"<small><b>{_esc(texto)}</b></small>")
+        etiqueta.get_style_context().add_class("info-git")
+        fila.add(etiqueta)
+        fila.show_all()
+        return fila
+
+    def _fila_resultado(self, rel, trozo=None, palabra=None):
+        fila = Gtk.ListBoxRow()
+        fila.rel, fila.resaltar = rel, palabra
+        caja = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1, margin_start=10, margin_end=8, margin_top=4, margin_bottom=4)
+        nombre = Gtk.Label(xalign=0, ellipsize=Pango.EllipsizeMode.END)
+        nombre.set_markup(f"<b>{_esc(os.path.basename(rel)[:-3])}</b>")
+        carpeta = Gtk.Label(label=os.path.dirname(rel) or self.boveda.nombre, xalign=0, ellipsize=Pango.EllipsizeMode.START)
+        carpeta.get_style_context().add_class("info-git")
+        caja.pack_start(nombre, False, False, 0)
+        caja.pack_start(carpeta, False, False, 0)
+        if trozo:
+            t = Gtk.Label(xalign=0, wrap=True, lines=2, ellipsize=Pango.EllipsizeMode.END, max_width_chars=36)
+            marcado = _esc(trozo)
+            if palabra:
+                marcado = re.sub(re.escape(_esc(palabra)), lambda m: f'<span foreground="#e3b341"><b>{m.group(0)}</b></span>',
+                                 marcado, flags=re.I)
+            t.set_markup(marcado)
+            t.get_style_context().add_class("info-git")
+            caja.pack_start(t, False, False, 0)
+        fila.add(caja)
+        fila.show_all()
+        return fila
+
+    def _abrir_resultado(self, fila=None):
+        if fila is None:
+            fila = next((f for f in self.resultados.get_children() if f.rel), None)
+            if self.lado.get_visible_child_name() != "resultados" or not fila:
+                return
+        if fila.rel:
+            self.abrir(fila.rel, resaltar=fila.resaltar)
+
+    def _tecla_buscar(self, entrada, ev):
+        if ev.keyval == Gdk.KEY_Down and self.lado.get_visible_child_name() == "resultados":
+            fila = next((f for f in self.resultados.get_children() if f.rel), None)
+            if fila:
+                self.resultados.select_row(fila)
+                fila.grab_focus()
+                return True
+        return False
+
+    # --- crear y borrar ---
+    def _carpeta_config(self, archivo, defecto):
+        cfg = leer_json(os.path.join(self.boveda.raiz, ".obsidian", archivo), {})
+        carpeta = (cfg.get("folder") or defecto).strip("/")
+        if carpeta in self.boveda.i.carpetas:
+            return carpeta, cfg
+        # En Linux importan las mayúsculas: si la carpeta configurada no existe así, se busca sin distinguirlas
+        return {c.lower(): c for c in self.boveda.i.carpetas}.get(carpeta.lower(), carpeta), cfg
+
+    def plantillas(self):
+        carpeta, _ = self._carpeta_config("templates.json", "templates")
+        return sorted(r for r in self.boveda.i.notas if r.startswith(carpeta + "/"))
+
+    def _aplicar_plantilla(self, rel, titulo):
+        try:
+            texto = leer_texto(self.boveda.ruta(rel))
+        except OSError:
+            return ""
+        _, cfg = self._carpeta_config("templates.json", "templates")
+        ahora = time.localtime()
+        texto = re.sub(r"\{\{\s*title\s*\}\}", lambda m: titulo, texto)
+        texto = re.sub(r"\{\{\s*date(?::([^}]*))?\s*\}\}", lambda m: momento(m.group(1) or cfg.get("dateFormat") or "YYYY-MM-DD", ahora), texto)
+        return re.sub(r"\{\{\s*time(?::([^}]*))?\s*\}\}", lambda m: momento(m.group(1) or cfg.get("timeFormat") or "HH:mm", ahora), texto)
+
+    def dialogo_nueva(self, nombre="", carpeta=None):
+        if not self.boveda:
+            return
+        if self.modo == "oculto":
+            self.poner_modo(self.modo_previo)
+        pop = Gtk.Popover(relative_to=self.btn_nueva)
+        grid = Gtk.Grid(row_spacing=6, column_spacing=8, margin=10)
+        e_nombre = Gtk.Entry(text=nombre, placeholder_text="Nombre de la nota", width_chars=30)
+        if carpeta is None:
+            carpeta = os.path.dirname(self.rel) if self.rel else ""
+        e_carpeta = Gtk.Entry(text=carpeta, placeholder_text="(raíz del vault)")
+        carpetas = Gtk.ListStore(str)
+        for c in sorted(self.boveda.i.carpetas, key=str.lower):
+            carpetas.append([c])
+        completar = Gtk.EntryCompletion(model=carpetas, text_column=0, minimum_key_length=1)
+        completar.set_match_func(lambda comp, clave, it: clave.lower() in carpetas[it][0].lower())
+        e_carpeta.set_completion(completar)
+        plantilla = Gtk.ComboBoxText()
+        plantilla.append("", "Ninguna")
+        for rel in self.plantillas():
+            plantilla.append(rel, os.path.basename(rel)[:-3])
+        plantilla.set_active_id("")
+        error = Gtk.Label(xalign=0, wrap=True, max_width_chars=40)
+        error.get_style_context().add_class("estado-atencion")
+        crear = Gtk.Button(label="Crear y editar")
+        crear.get_style_context().add_class("suggested-action")
+
+        def hacer(*_):
+            problema = self.crear_nota(e_nombre.get_text(), e_carpeta.get_text(), plantilla.get_active_id() or None)
+            if problema:
+                error.set_text(problema)
+            else:
+                pop.popdown()
+
+        crear.connect("clicked", hacer)
+        e_nombre.connect("activate", hacer)
+        for fila, (texto, w) in enumerate((("Nombre", e_nombre), ("Carpeta", e_carpeta), ("Plantilla", plantilla))):
+            grid.attach(Gtk.Label(label=texto, xalign=1), 0, fila, 1, 1)
+            grid.attach(w, 1, fila, 1, 1)
+        grid.attach(error, 0, 3, 2, 1)
+        grid.attach(crear, 1, 4, 1, 1)
+        pop.add(grid)
+        grid.show_all()
+        pop.popup()
+        e_nombre.grab_focus()
+        self.pop_nueva = pop
+
+    def crear_nota(self, nombre, carpeta="", plantilla=None, editar=True):
+        """Crea la nota (si no existe) y la abre. Devuelve un texto con el problema, o None si salió bien."""
+        nombre = nombre.strip()
+        if nombre.lower().endswith(".md"):
+            nombre = nombre[:-3]
+        if not nombre:
+            return "Ponle un nombre."
+        if re.search(r'[\\/:*?"<>|#^\[\]]', nombre) or nombre.startswith("."):
+            return 'El nombre no puede tener \\ / : * ? " < > | # ^ [ ] ni empezar con un punto.'
+        destino = os.path.realpath(os.path.join(self.boveda.raiz, (carpeta or "").strip().strip("/")))
+        if destino != self.boveda.raiz and not destino.startswith(self.boveda.raiz + os.sep):
+            return "La carpeta tiene que estar dentro del vault."
+        ruta = os.path.join(destino, nombre + ".md")
+        rel = os.path.relpath(ruta, self.boveda.raiz)
+        if not os.path.exists(ruta):
+            try:
+                os.makedirs(destino, exist_ok=True)
+                with open(ruta, "x", encoding="utf-8") as f:
+                    f.write(self._aplicar_plantilla(plantilla, nombre) if plantilla else "")
+            except OSError as e:
+                return f"No se pudo crear: {e}"
+            self.escanear_ya()
+        self.abrir(rel)
+        if editar and self.rel == rel:
+            self.btn_editar.set_active(True)
+            buf = self.texto.get_buffer()
+            buf.place_cursor(buf.get_end_iter())
+            self.texto.grab_focus()
+        return None
+
+    def crear_desde_enlace(self, nombre, desde):
+        """Clic en un [[enlace]] a una nota que no existe: se crea, donde Obsidian la crearía.
+        Si en esa ruta no está pero hay una nota con ese nombre en otra carpeta (la movieron), se ofrece abrir esa."""
+        parecidas = self.boveda.i.por_nombre.get(os.path.basename(nombre.split("#")[0]).lower().removesuffix(".md"), [])
+        if parecidas:
+            otra = Indice._cercana(parecidas, desde)
+            d = Gtk.MessageDialog(transient_for=self.app.win, modal=True, message_type=Gtk.MessageType.QUESTION,
+                                  buttons=Gtk.ButtonsType.NONE, text=f"«{nombre}» no existe en esa ruta")
+            d.format_secondary_text(f"Pero hay una nota con ese nombre en:\n{otra[:-3]}\n\nQuizás la movieron de carpeta.")
+            d.add_button("Cancelar", Gtk.ResponseType.CANCEL)
+            d.add_button("Crear una nueva", 1)
+            d.add_button("Abrir esa", 2).get_style_context().add_class("suggested-action")
+            d.set_default_response(2)
+            r = d.run()
+            d.destroy()
+            if r == 2:
+                return self.abrir(otra)
+            if r != 1:
+                return
+        carpeta = ""
+        if "/" in nombre:
+            carpeta, nombre = nombre.rsplit("/", 1)
+        else:
+            lugar = self.boveda.config.get("newFileLocation", "root")
+            if lugar == "current":
+                carpeta = os.path.dirname(desde or "")
+            elif lugar == "folder":
+                carpeta = self.boveda.config.get("newFileFolderPath", "")
+        problema = self.crear_nota(nombre.split("#")[0], carpeta)
+        if problema:
+            self.app.aviso("No pude crear la nota", problema)
+
+    def borrar(self, rel=None):
+        rel = rel or self.rel
+        if not rel:
+            return
+        nombre = os.path.basename(rel)
+        if not self.app.confirmar(f"¿Mover «{nombre}» a la papelera?",
+                                  "La puedes recuperar desde la papelera del sistema. Los enlaces que apuntan a ella "
+                                  "van a quedar como notas por crear.", "Mover a la papelera"):
+            return
+        if rel == self.rel:
+            self.guardar_nota()
+        try:
+            Gio.File.new_for_path(self.boveda.ruta(rel)).trash(None)
+        except GLib.Error as e:
+            return self.app.aviso("No se pudo mover a la papelera", e.message)
+        self.historial = [r for r in self.historial if r != rel]
+        self.adelante = [r for r in self.adelante if r != rel]
+        self.recientes = [r for r in self.recientes if r != rel]
+        if rel == self.rel:
+            self.rel = self.disco = None
+            self.editando = self.sucio = False
+            self._mostrar_vacio(f"«{nombre}» está en la papelera.")
+        self.escanear_ya()
+        self._actualizar_cabecera()
+
+    # --- renombrar y mover ---
+    def _resolver_md(self, url, desde):
+        """[x](url.md) escrito en la nota «desde» → (nota a la que apunta, si era relativo a la nota)."""
+        limpio = unquote(url)
+        relativa = os.path.normpath(os.path.join(os.path.dirname(desde), limpio))
+        if not relativa.startswith("..") and relativa in self.boveda.i.notas:
+            return relativa, True
+        raiz = os.path.normpath(limpio.lstrip("/"))
+        return (raiz, False) if raiz in self.boveda.i.notas else (None, True)
+
+    def dialogo_renombrar(self, rel=None):
+        rel = rel or self.rel
+        if not self.boveda or not rel or not self.es_nota(rel):
+            return
+        if not self.guardar_nota():
+            return
+        self.boveda.i = self.boveda.escanear()     # los enlaces al día antes de decidir qué cambiar
+        entrantes = self.boveda.i.entrantes.get(rel, set())
+        d = Gtk.Dialog(title="Renombrar o mover la nota", transient_for=self.app.win, modal=True, use_header_bar=True)
+        d.add_button("Cancelar", Gtk.ResponseType.CANCEL)
+        ok = d.add_button("Renombrar", Gtk.ResponseType.OK)
+        ok.get_style_context().add_class("suggested-action")
+        d.set_default_response(Gtk.ResponseType.OK)
+        caja = d.get_content_area()
+        caja.set_spacing(8)
+        caja.set_border_width(14)
+        caja.add(Gtk.Label(label="Carpeta y nombre dentro del vault (sin .md):", xalign=0))
+        entrada = Gtk.Entry(text=rel[:-3], activates_default=True, width_chars=60)
+        caja.add(entrada)
+        aviso = Gtk.Label(xalign=0, wrap=True, max_width_chars=70)
+        aviso.get_style_context().add_class("info-git")
+        aviso.set_text(f"Se actualizan los enlaces en {plural(len(entrantes), 'nota')} que apuntan a esta."
+                       if entrantes else "Ninguna nota enlaza a esta.")
+        caja.add(aviso)
+        error = Gtk.Label(xalign=0, wrap=True)
+        error.get_style_context().add_class("estado-atencion")
+        caja.add(error)
+        d.show_all()
+        entrada.grab_focus()
+        while d.run() == Gtk.ResponseType.OK:
+            problema = self.renombrar(rel, entrada.get_text())
+            if not problema:
+                break
+            error.set_text(problema)
+        d.destroy()
+
+    def renombrar(self, viejo, destino):
+        """Renombra o mueve una nota y arregla los enlaces que apuntan a ella (como Obsidian). Devuelve el problema o None."""
+        destino = destino.strip().strip("/")
+        if destino.lower().endswith(".md"):
+            destino = destino[:-3]
+        nombre = os.path.basename(destino)
+        if not nombre:
+            return "Ponle un nombre."
+        if re.search(r'[\\:*?"<>|#^\[\]]', nombre) or nombre.startswith("."):
+            return 'El nombre no puede tener \\ : * ? " < > | # ^ [ ] ni empezar con un punto.'
+        b, i = self.boveda, self.boveda.i
+        nuevo = os.path.relpath(os.path.realpath(os.path.join(b.raiz, destino + ".md")), b.raiz)
+        if nuevo.startswith(".."):
+            return "Tiene que quedar dentro del vault."
+        if nuevo == viejo:
+            return None
+        if os.path.exists(b.ruta(nuevo)) and nuevo.lower() != viejo.lower():
+            return "Ya hay una nota con ese nombre en esa carpeta."
+        unico = not any(os.path.basename(r)[:-3].lower() == nombre.lower() for r in i.notas if r != viejo)
+        cambios, total = {}, 0
+        for nota in set(i.entrantes.get(viejo, ())) | {viejo}:
+            carpeta_nueva = os.path.dirname(nuevo if nota == viejo else nota)
+
+            def cambio(dest, es_md, nota=nota, carpeta_nueva=carpeta_nueva):
+                if es_md:
+                    objetivo, relativo = self._resolver_md(dest, nota)
+                    if objetivo is None or (objetivo != viejo and nota != viejo) or not relativo and objetivo != viejo:
+                        return None
+                    final = nuevo if objetivo == viejo else objetivo
+                    return url_md(os.path.relpath(final, carpeta_nueva) if relativo else final, dest)
+                if i.resolver(dest, nota) != viejo:
+                    return None
+                con_md = dest.lower().endswith(".md")
+                texto = nuevo[:-3] if ("/" in dest or not unico) else nombre
+                return texto + (".md" if con_md else "")
+
+            try:
+                original = leer_texto(b.ruta(nota))
+            except OSError:
+                continue
+            texto, n = reescribir_enlaces(original, cambio)
+            if n or nota == viejo:
+                cambios[nota] = (original, texto)
+                total += n
+        try:
+            os.makedirs(os.path.dirname(b.ruta(nuevo)), exist_ok=True)
+            os.rename(b.ruta(viejo), b.ruta(nuevo))
+            for nota, (original, texto) in cambios.items():
+                if texto != original:
+                    escribir_texto(b.ruta(nuevo if nota == viejo else nota), texto)
+        except OSError as e:
+            return f"No se pudo: {e}"
+        # La historia, las recientes y lo que estabas leyendo pasan al nombre nuevo
+        reemplazar = (lambda r: nuevo if r == viejo else r)
+        self.historial = [reemplazar(r) for r in self.historial]
+        self.adelante = [reemplazar(r) for r in self.adelante]
+        self.recientes = [reemplazar(r) for r in self.recientes]
+        if viejo in self.posiciones:
+            self.posiciones[nuevo] = self.posiciones.pop(viejo)
+        self.expandidas.add(os.path.dirname(nuevo))
+        abierta = self.rel == viejo
+        if abierta:
+            self.rel = None
+        self.escanear_ya()
+        if abierta:
+            self.abrir(nuevo, historial=False)
+        elif self.rel in cambios:
+            self._cargar_disco()
+            self.render(frac=self.frac) if not self.editando else self._cargar_editor()
+        notas = len([n for n, (o, t) in cambios.items() if o != t and n != viejo])
+        self._estado(f"renombrada · {plural(total, 'enlace')} actualizado{'s' if total != 1 else ''} en {plural(notas, 'nota')}"
+                     if total else "renombrada")
+        self.app.sesion_cambiada()
+        return None
+
+    # --- enlaces rotos de notas que se movieron ---
+    def enlaces_rotos(self):
+        """Enlaces que ya no llevan a ninguna nota pero hay una sola nota con ese nombre (seguramente se movió).
+        → [(nota, destino escrito, nota nueva, es_md)]"""
+        i = self.boveda.i
+        plantillas, _ = self._carpeta_config("templates.json", "templates")
+        propuestas = []
+        for rel in sorted(i.notas, key=str.lower):
+            if rel.startswith(plantillas + "/"):
+                continue
+            try:
+                texto = leer_texto(self.boveda.ruta(rel))
+            except OSError:
+                continue
+
+            def mirar(dest, es_md, rel=rel):
+                if es_md:
+                    if self._resolver_md(dest, rel)[0]:
+                        return None
+                    base = os.path.normpath(unquote(dest)).lstrip("./")
+                elif not dest or i.resolver(dest, rel) or i.adjunto(dest, rel):
+                    return None
+                else:
+                    base = dest
+                candidatas = i.por_nombre.get(os.path.basename(base).lower().removesuffix(".md"), [])
+                if len(candidatas) > 1:
+                    prefijo = os.path.dirname(base).lower()
+                    candidatas = [c for c in candidatas if prefijo and c.lower().startswith(prefijo + "/")]
+                if len(candidatas) == 1 and candidatas[0] != rel:
+                    propuestas.append((rel, dest, candidatas[0], es_md))
+                return None
+
+            reescribir_enlaces(texto, mirar)
+        return propuestas
+
+    def dialogo_reparar(self):
+        if not self.boveda or not self.guardar_nota():
+            return
+        self.boveda.i = self.boveda.escanear()
+        propuestas = self.enlaces_rotos()
+        if not propuestas:
+            return self.app.aviso("No hay enlaces para reparar",
+                                  "No encontré enlaces rotos que apunten a una nota que se haya movido de carpeta.")
+        d = Gtk.Dialog(title="Reparar enlaces a notas que se movieron", transient_for=self.app.win, modal=True,
+                       use_header_bar=True, default_width=980, default_height=560)
+        d.add_button("Cancelar", Gtk.ResponseType.CANCEL)
+        ok = d.add_button(f"Reparar {plural(len(propuestas), 'enlace')}", Gtk.ResponseType.OK)
+        ok.get_style_context().add_class("suggested-action")
+        caja = d.get_content_area()
+        caja.set_spacing(8)
+        caja.set_border_width(12)
+        explicacion = Gtk.Label(xalign=0, wrap=True)
+        explicacion.set_text("Estos enlaces apuntan a una ruta donde ya no está la nota, pero hay una sola nota con ese "
+                             "nombre en otra carpeta. Destilda los que no quieras cambiar.")
+        caja.add(explicacion)
+        modelo = Gtk.ListStore(bool, str, str, str, int)
+        for k, (rel, dest, nueva, es_md) in enumerate(propuestas):
+            modelo.append([True, rel[:-3], dest, nueva[:-3], k])
+        vista = Gtk.TreeView(model=modelo)
+        marca = Gtk.CellRendererToggle()
+
+        def alternar(_r, camino):
+            modelo[camino][0] = not modelo[camino][0]
+            ok.set_label(f"Reparar {plural(sum(1 for f in modelo if f[0]), 'enlace')}")
+
+        marca.connect("toggled", alternar)
+        vista.append_column(Gtk.TreeViewColumn("", marca, active=0))
+        for titulo, col in (("En la nota", 1), ("Enlace roto", 2), ("Pasa a apuntar a", 3)):
+            celda = Gtk.CellRendererText(ellipsize=Pango.EllipsizeMode.START)
+            columna = Gtk.TreeViewColumn(titulo, celda, text=col)
+            columna.set_resizable(True)
+            columna.set_expand(True)
+            vista.append_column(columna)
+        scroll = Gtk.ScrolledWindow(vexpand=True)
+        scroll.add(vista)
+        caja.add(scroll)
+        d.show_all()
+        r = d.run()
+        elegidas = [propuestas[f[4]] for f in modelo if f[0]]
+        d.destroy()
+        if r == Gtk.ResponseType.OK and elegidas:
+            notas, total = self.reparar(elegidas)
+            self._estado(f"{plural(total, 'enlace')} reparado{'s' if total != 1 else ''} en {plural(notas, 'nota')}")
+
+    def reparar(self, propuestas):
+        por_nota = {}
+        for rel, dest, nueva, es_md in propuestas:
+            por_nota.setdefault(rel, {})[(dest, es_md)] = nueva
+        total = 0
+        for rel, arreglos in por_nota.items():
+            def cambio(dest, es_md, rel=rel, arreglos=arreglos):
+                nueva = arreglos.get((dest, es_md))
+                if not nueva:
+                    return None
+                if es_md:
+                    return url_md(os.path.relpath(nueva, os.path.dirname(rel)), dest)
+                return nueva[:-3] + (".md" if dest.lower().endswith(".md") else "")
+            try:
+                original = leer_texto(self.boveda.ruta(rel))
+                texto, n = reescribir_enlaces(original, cambio)
+                if n:
+                    escribir_texto(self.boveda.ruta(rel), texto)
+                    total += n
+            except OSError:
+                continue
+        self.escanear_ya()
+        if self.rel in por_nota:
+            self._cargar_disco()
+            self.render(frac=self.frac) if not self.editando else self._cargar_editor()
+        return len(por_nota), total
+
+    # --- pasarle notas a Claude ---
+    @staticmethod
+    def _nombre_proyecto(p):
+        return f"{p.padre.nombre} › {p.nombre}" if p.padre else p.nombre
+
+    def _destinos_claude(self):
+        """Los proyectos (y tareas) que tienen un Claude corriendo: el que tienes elegido primero."""
+        elegido = self.app.seleccionado()
+        destinos = []
+        for p in sorted(self.app.todos(), key=lambda p: p is not elegido):
+            if not p.abierto:
+                continue
+            claudes = [x for x in p.paneles if x.tipo == "claude"]
+            orden = ([p.ultimo_foco] if p.ultimo_foco in claudes else []) + claudes
+            panel = next((x for x in orden if x.claude_vivo()), None)
+            if panel:
+                destinos.append((p, panel))
+        return destinos
+
+    def _menu_claude(self, boton):
+        menu = Gtk.Menu()
+        destinos = self._destinos_claude()
+        seleccion = (self._seleccion_editor() if self.editando else self.seleccion).strip()
+        if not destinos:
+            item = Gtk.MenuItem(label="No hay ningún Claude abierto en tus proyectos")
+            item.set_sensitive(False)
+            menu.append(item)
+        for p, panel in destinos:
+            item = Gtk.MenuItem(label=f"Mencionar esta nota en el Claude de {self._nombre_proyecto(p)}")
+            item.connect("activate", lambda _i, p=p, panel=panel: self.pasar_a_claude(p, panel, None))
+            menu.append(item)
+        if destinos and seleccion:
+            menu.append(Gtk.SeparatorMenuItem())
+            for p, panel in destinos:
+                item = Gtk.MenuItem(label=f"Pasar lo que marcaste al Claude de {self._nombre_proyecto(p)}")
+                item.connect("activate", lambda _i, p=p, panel=panel: self.pasar_a_claude(p, panel, seleccion))
+                menu.append(item)
+        menu.show_all()
+        menu.attach_to_widget(boton, None)
+        menu.popup_at_widget(boton, Gdk.Gravity.SOUTH_WEST, Gdk.Gravity.NORTH_WEST, None)
+        self.menu = menu
+
+    def pasar_a_claude(self, p, panel, seleccion, rel=None):
+        """Escribe @nota (o lo que marcaste, citado) en ese Claude, sin enviarlo: tú agregas qué quieres que haga."""
+        if panel.estado == "atencion":
+            return self.app.aviso("Ese Claude está esperando que le des un permiso",
+                                  "Respóndele primero en su terminal y vuelve a intentar.")
+        ruta = self.boveda.ruta(rel or self.rel)
+        referencia = f'@"{ruta}"' if " " in ruta else f"@{ruta}"
+        if seleccion:
+            cita = "\n".join("> " + linea for linea in seleccion.splitlines())
+            texto = f"{cita}\n(de {referencia})\n"
+        else:
+            texto = referencia + " "
+        self.guardar_nota()
+        if self.modo == "completo":
+            self.poner_modo("oculto")
+        self.app.lista.select_row(p.fila)
+        p.mostrar_vista("terminales")
+        panel.term.paste_text(texto)
+        GLib.idle_add(panel.enfocar)
+
+    # --- menú ⋯ ---
+    def _menu_mas(self, boton):
+        menu = Gtk.Menu()
+
+        def item(texto, fn, activo=True, en=menu):
+            i = Gtk.MenuItem(label=texto)
+            i.set_sensitive(activo)
+            i.connect("activate", lambda *_: fn())
+            en.append(i)
+            return i
+
+        nota = self.es_nota()
+        item("Abrir en Obsidian", self.abrir_en_obsidian, nota)
+        item("Mostrar en la carpeta", lambda: self.abrir_externo(Path(self._ruta()).parent.as_uri()), bool(self.rel))
+        item("Copiar la ruta", lambda: self._copiar(self._ruta()), bool(self.rel))
+        item("Copiar el enlace [[…]]", lambda: self._copiar(f"[[{os.path.basename(self.rel)[:-3]}]]"), nota)
+        item("Renombrar o mover…", lambda: self.dialogo_renombrar(), nota)
+        menu.append(Gtk.SeparatorMenuItem())
+        recientes = Gtk.Menu()
+        for rel in [r for r in self.recientes if r != self.rel][:12]:
+            item(os.path.basename(rel)[:-3] if rel.endswith(".md") else os.path.basename(rel),
+                 lambda rel=rel: self.abrir(rel), True, recientes)
+        item("Recientes", lambda: None, len(recientes.get_children()) > 0).set_submenu(recientes)
+        menu.append(Gtk.SeparatorMenuItem())
+        for raiz in vaults_obsidian():
+            actual = bool(self.boveda) and os.path.realpath(raiz) == self.boveda.raiz
+            i = item(("● " if actual else "    ") + f"Vault {os.path.basename(raiz)}", lambda raiz=raiz: self.usar_vault(raiz))
+            i.set_tooltip_text(bonita(raiz))
+        item("Elegir otra carpeta de notas…", self.elegir_vault)
+        item("Volver a leer el vault", self.escanear, bool(self.boveda))
+        item("Reparar enlaces a notas movidas…", self.dialogo_reparar, bool(self.boveda))
+        menu.append(Gtk.SeparatorMenuItem())
+        item("Mover esta nota a la papelera…", lambda: self.borrar(), nota)
+        menu.show_all()
+        menu.attach_to_widget(boton, None)
+        menu.popup_at_widget(boton, Gdk.Gravity.SOUTH_EAST, Gdk.Gravity.NORTH_EAST, None)
+        self.menu = menu
+
+    def _copiar(self, texto):
+        Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).set_text(texto, -1)
+
+    # --- atajos y sesión ---
+    def atajo(self, mods, k):
+        ctrl, shift, alt = Gdk.ModifierType.CONTROL_MASK, Gdk.ModifierType.SHIFT_MASK, Gdk.ModifierType.MOD1_MASK
+        if mods == ctrl and k == Gdk.KEY_e and self.es_nota():
+            (self.btn_leer if self.editando else self.btn_editar).set_active(True)
+            return True
+        if mods == ctrl and k == Gdk.KEY_s:
+            self.guardar_nota()
+            return True
+        if mods == ctrl and k == Gdk.KEY_n:
+            self.dialogo_nueva()
+            return True
+        if mods == ctrl and k == Gdk.KEY_f and self.rel:
+            self.abrir_busqueda_nota()
+            return True
+        if (mods == ctrl and k in (Gdk.KEY_o, Gdk.KEY_p, Gdk.KEY_f)) or (mods == ctrl | shift and k == Gdk.KEY_f):
+            self.enfocar_busqueda()
+            return True
+        if mods == alt and k in (Gdk.KEY_Left, Gdk.KEY_Right):
+            self.navegar(-1 if k == Gdk.KEY_Left else 1)
+            return True
+        return False
+
+    def a_sesion(self):
+        posiciones = dict(list(self.posiciones.items())[-40:])
+        if self.rel:
+            posiciones[self.rel] = self.frac
+        return {"modo": self.modo, "previo": self.modo_previo,
+                "vault": self.boveda.raiz if self.boveda else self.vault_guardado,
+                "nota": self.rel or self.pendiente, "editando": self.editando, "arbol": dict(self.arbol_en),
+                "ancho_arbol": self.division.get_position() if self.preparado else self.ancho_arbol,
+                "costado": self.app.principal.get_position() if self.modo == "costado" else self.pos_costado,
+                "expandidas": sorted(self.expandidas)[:400],
+                "posiciones": {k: round(v, 4) for k, v in posiciones.items()}, "recientes": self.recientes[:20]}
+
+    def restaurar(self, datos):
+        self.vault_guardado = datos.get("vault")
+        self.pendiente = datos.get("nota")
+        self.editar_al_abrir = bool(datos.get("editando"))
+        self.modo_previo = datos.get("previo") if datos.get("previo") in ("completo", "costado") else "completo"
+        for modo, visible in (datos.get("arbol") or {}).items():
+            if modo in self.arbol_en:
+                self.arbol_en[modo] = bool(visible)
+        self.ancho_arbol = int(datos.get("ancho_arbol") or 260)
+        self.pos_costado = datos.get("costado")
+        self.expandidas = set(datos.get("expandidas") or [])
+        self.posiciones = {k: float(v) for k, v in (datos.get("posiciones") or {}).items()}
+        self.recientes = list(datos.get("recientes") or [])
+        if datos.get("modo") in ("completo", "costado"):
+            self.poner_modo(datos["modo"])
+
+
 class Orquesta(Gtk.Application):
     def __init__(self):
         prueba = "ORQUESTA_DIR" in os.environ
@@ -3233,6 +7158,7 @@ class Orquesta(Gtk.Application):
             self.lista.select_row((elegido or self.proyectos[0]).fila)
         if self.explorador_al_inicio:
             self.boton_explorador.set_active(True)
+        self.notas.restaurar(ventana.get("notas") or {})
 
         GLib.timeout_add(1000, self._cada_segundo)
         GLib.timeout_add_seconds(3, self._autoguardar)
@@ -3267,6 +7193,14 @@ class Orquesta(Gtk.Application):
                                                  image=Gtk.Image.new_from_icon_name("sidebar-show-symbolic", Gtk.IconSize.BUTTON))
         self.boton_explorador.connect("toggled", lambda b: self.explorador.poner_visible(b.get_active()))
         self.cabecera.pack_start(self.boton_explorador)
+        self.boton_notas = Gtk.ToggleButton(tooltip_text="Notas: tu vault de Obsidian para leer y editar (Ctrl+Shift+M)")
+        caja_notas = Gtk.Box(spacing=5)
+        caja_notas.pack_start(Gtk.Image.new_from_icon_name("accessories-dictionary-symbolic", Gtk.IconSize.BUTTON), False, False, 0)
+        caja_notas.pack_start(Gtk.Label(label="Notas"), False, False, 0)
+        self.boton_notas.add(caja_notas)
+        self.boton_notas.connect("toggled", lambda b: self.notas.sincronizando or
+                                 self.notas.poner_modo(self.notas.modo_previo if b.get_active() else "oculto"))
+        self.cabecera.pack_start(self.boton_notas)
         self.cabecera.pack_end(self._menu_principal())
         win.set_titlebar(self.cabecera)
 
@@ -3275,6 +7209,8 @@ class Orquesta(Gtk.Application):
         self.lista = Gtk.ListBox(selection_mode=Gtk.SelectionMode.BROWSE)
         self.lista.set_sort_func(self._ordenar)
         self.lista.connect("row-selected", self._al_seleccionar)
+        # Clic en un proyecto mientras las notas ocupan toda la ventana: vuelve a sus terminales
+        self.lista.connect("row-activated", lambda *_: self.notas.modo == "completo" and self.notas.poner_modo("oculto"))
         # Soltar una fila arrastrada: cambia el orden
         self.lista.drag_dest_set(Gtk.DestDefaults.MOTION | Gtk.DestDefaults.DROP, [OBJETIVO_ARRASTRE], Gdk.DragAction.MOVE)
         self.lista.connect("drag-motion", self._al_arrastrar_encima)
@@ -3303,7 +7239,12 @@ class Orquesta(Gtk.Application):
         self.explorador.ancho_guardado = datos.get("ancho", 280)
         if datos.get("pagina") in ("archivos", "git"):
             self.explorador.pagina_guardada = datos["pagina"]   # se aplica al mostrarlo (GTK no deja antes)
-        self.division.pack2(self.cuerpo, True, False)
+        # Las notas van en lugar de las terminales (o al costado)
+        self.notas = Notas(self)
+        self.principal = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL)
+        self.principal.pack1(self.cuerpo, True, False)
+        self.principal.pack2(self.notas.caja, True, False)
+        self.division.pack2(self.principal, True, False)
         self.division.set_position(ventana.get("barra", 240))
         win.add(self.division)
         self.explorador_al_inicio = bool(datos.get("visible"))
@@ -3446,6 +7387,8 @@ class Orquesta(Gtk.Application):
             self.cabecera.set_subtitle(None)
             return
         p = fila.proyecto
+        if self.notas.modo == "completo":
+            self.notas.poner_modo("oculto")
         self.paginas.set_visible_child(p.pagina)
         self.explorador.mostrar(p)
         if p.padre:
@@ -3741,6 +7684,11 @@ class Orquesta(Gtk.Application):
         mods = ev.state & (ctrl | shift | alt)
         k = Gdk.keyval_to_lower(ev.keyval)
         panel, proyecto = self._panel_enfocado(), self.seleccionado()
+        if mods == ctrl | shift and k == Gdk.KEY_m:
+            self.notas.alternar()
+            return True
+        if self.notas.tiene_foco() and self.notas.atajo(mods, k):
+            return True
         if mods == ctrl | shift:
             if k == Gdk.KEY_c and panel and panel.term.has_focus():
                 panel.term.copy_clipboard_format(Vte.Format.TEXT)
@@ -3819,6 +7767,9 @@ class Orquesta(Gtk.Application):
                  "Ctrl+Shift+X   maximizar / restaurar el panel\n"
                  "Ctrl+Shift+F   buscar en la terminal (Enter: anterior, Shift+Enter: siguiente)\n"
                  "Ctrl+Shift+L   mostrar / ocultar el explorador\n"
+                 "Ctrl+Shift+M   notas (tu vault de Obsidian)\n"
+                 "  en las notas: Ctrl+E leer / editar · Ctrl+O buscar · Ctrl+N nueva\n"
+                 "  Alt+← / Alt+→ atrás / adelante · [[ para enlazar otra nota\n"
                  "Alt+flechas   pasar al panel de al lado\n"
                  "Ctrl+Shift+T   nueva terminal\n"
                  "Ctrl+Shift+W   cerrar el panel\n"
@@ -3953,7 +7904,8 @@ class Orquesta(Gtk.Application):
         ventana = {"escala": round(self.escala, 3), "barra": self.division.get_position(),
                    "maximizada": self.win.is_maximized(),
                    "explorador": {"visible": self.explorador.visible, "pagina": self.explorador.paginas.get_visible_child_name(),
-                                  "ancho": self.explorador.ancho()}}
+                                  "ancho": self.explorador.ancho()},
+                   "notas": self.notas.a_sesion()}
         if not self.win.is_maximized():
             ventana["ancho"], ventana["alto"] = self.win.get_size()
         sel = self.seleccionado()
@@ -4005,12 +7957,14 @@ class Orquesta(Gtk.Application):
                 sel.revisor.refresco_suave()
         if self.segundos % 300 == 0:
             self._fetch_automatico()
+        self.notas.tic(self.segundos)
         self._sincronizar_proyectos()
         return True
 
     def salir(self):
         if self.saliendo:
             return
+        self.notas.guardar_nota(preguntar=False)
         self.guardar(pantallas=True)
         self.saliendo = True
         for p in self.todos():
