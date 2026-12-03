@@ -352,6 +352,12 @@ def icono_material(nombre, carpeta=False, abierta=False):
     return _MATERIAL["iconos"][ident]
 
 
+def imagen_archivo(nombre, carpeta=False):
+    """Un Gtk.Image con el ícono Material del archivo (para listas), o None si el tema no está."""
+    icono = icono_material(nombre, carpeta)
+    return Gtk.Image.new_from_gicon(icono, Gtk.IconSize.MENU) if icono else None
+
+
 def colores_terminal():
     """(texto, fondo, paleta) de las terminales según el tema y el modo."""
     tema = TEMAS[TEMA["actual"]]
@@ -2011,6 +2017,9 @@ class Revisor:
             hecho.set_tooltip_text("Ya está en un commit de esta rama")
             caja.pack_start(hecho, False, False, 4)
         caja.pack_start(estado, False, False, 0)
+        img = imagen_archivo(nombre)
+        if img:
+            caja.pack_start(img, False, False, 0)
         caja.pack_start(textos, True, True, 0)
         caja.pack_end(cifras, False, False, 0)
         fila.add(caja)
@@ -5879,20 +5888,20 @@ class Notas:
         self.buscar.connect("stop-search", lambda e: e.set_text(""))
         self.buscar.connect("key-press-event", self._tecla_buscar)
         self.lado = Gtk.Stack(hhomogeneous=False)
-        self.modelo = Gtk.TreeStore(str, str, str, bool)   # icono, nombre (markup), ruta relativa, es carpeta
+        self.modelo = Gtk.TreeStore(Gio.Icon, str, str, bool)   # icono, nombre (markup), ruta relativa, es carpeta
         self.arbol = Gtk.TreeView(model=self.modelo, headers_visible=False, enable_search=False)
         columna = Gtk.TreeViewColumn()
         icono = Gtk.CellRendererPixbuf()
         texto = Gtk.CellRendererText(ellipsize=Pango.EllipsizeMode.END)
         columna.pack_start(icono, False)
         columna.pack_start(texto, True)
-        columna.add_attribute(icono, "icon-name", 0)
+        columna.add_attribute(icono, "gicon", 0)
         columna.add_attribute(texto, "markup", 1)
         self.arbol.append_column(columna)
         self.arbol.connect("button-press-event", self._click_arbol)
         self.arbol.connect("row-activated", self._fila_activada)
-        self.arbol.connect("row-expanded", lambda a, it, p: self.expandidas.add(self.modelo[it][2]))
-        self.arbol.connect("row-collapsed", lambda a, it, p: self.expandidas.discard(self.modelo[it][2]))
+        self.arbol.connect("row-expanded", lambda a, it, p: self._abrir_carpeta(it, True))
+        self.arbol.connect("row-collapsed", lambda a, it, p: self._abrir_carpeta(it, False))
         scroll = Gtk.ScrolledWindow()
         scroll.add(self.arbol)
         self.lado.add_named(scroll, "arbol")
@@ -5968,6 +5977,8 @@ class Notas:
         return False
 
     def aplicar_tema(self):
+        if self.boveda and getattr(self.boveda, "i", None) and getattr(self, "modo_iconos", MODO["actual"]) != MODO["actual"]:
+            self._llenar_arbol()
         fondo = color_notas()
         pintar(self.texto, self.css_editor.replace("FONDO", fondo))
         if self.web:
@@ -6223,7 +6234,15 @@ class Notas:
             self.escanear()
 
     # --- el árbol ---
+    def _abrir_carpeta(self, it, abierta):
+        ruta = self.modelo[it][2]
+        (self.expandidas.add if abierta else self.expandidas.discard)(ruta)
+        icono = icono_material(os.path.basename(ruta), True, abierta)
+        if icono:
+            self.modelo[it][0] = icono
+
     def _llenar_arbol(self):
+        self.modo_iconos = MODO["actual"]
         i = self.boveda.i
         expandidas = set(self.expandidas)
         self.modelo.clear()
@@ -6237,13 +6256,15 @@ class Notas:
         def llenar(carpeta, padre):
             subcarpetas, archivos = hijos.get(carpeta, ([], []))
             for c in sorted(subcarpetas, key=lambda x: os.path.basename(x).lower()):
-                it = self.modelo.append(padre, ["folder-symbolic", _esc(os.path.basename(c)), c, True])
+                icono = icono_material(os.path.basename(c), True) or Gio.ThemedIcon.new("folder-symbolic")
+                it = self.modelo.append(padre, [icono, _esc(os.path.basename(c)), c, True])
                 self.filas[c] = self.modelo.get_path(it).to_string()
                 llenar(c, it)
             for r in sorted(archivos, key=lambda x: os.path.basename(x).lower()):
                 nombre = os.path.basename(r)
                 marca = _esc(nombre[:-3]) if r.lower().endswith(".md") else f'<span alpha="50%">{_esc(nombre)}</span>'
-                it = self.modelo.append(padre, [icono_archivo(r), marca, r, False])
+                icono = icono_material(nombre) or Gio.ThemedIcon.new(icono_archivo(r))
+                it = self.modelo.append(padre, [icono, marca, r, False])
                 self.filas[r] = self.modelo.get_path(it).to_string()
 
         llenar("", None)
@@ -7246,7 +7267,18 @@ class Notas:
             t.set_markup(marcado)
             t.get_style_context().add_class("info-git")
             caja.pack_start(t, False, False, 0)
-        fila.add(caja)
+        img = imagen_archivo(os.path.basename(rel))
+        if img:
+            fila_h = Gtk.Box(spacing=0)
+            img.set_valign(Gtk.Align.START)
+            img.set_margin_start(10)
+            img.set_margin_top(6)
+            caja.set_margin_start(6)
+            fila_h.pack_start(img, False, False, 0)
+            fila_h.pack_start(caja, True, True, 0)
+            fila.add(fila_h)
+        else:
+            fila.add(caja)
         fila.show_all()
         return fila
 
@@ -8001,6 +8033,9 @@ class VistaCommit:
             cifras.set_markup("<small>binario</small>" if a["mas"] == "-" else
                               f"<small><span foreground='{tono('#a6e3a1')}'>+{a['mas']}</span> <span foreground='{tono('#f38ba8')}'>−{a['menos']}</span></small>")
             caja.pack_start(estado, False, False, 0)
+            img = imagen_archivo(nombre)
+            if img:
+                caja.pack_start(img, False, False, 0)
             caja.pack_start(textos, True, True, 0)
             caja.pack_end(cifras, False, False, 0)
             fila.add(caja)
