@@ -291,6 +291,67 @@ def poner_variante_gtk(claro):
     ajustes.set_property("gtk-application-prefer-dark-theme", not claro)
 
 
+# --- Íconos de archivos: el "Material Icon Theme" de VS Code si lo tienes instalado (se usa desde ahí; si no
+# está, quedan los íconos del sistema). Resuelve como VS Code: nombre exacto, extensión (la más larga primero),
+# lenguaje, y carpetas por nombre (abierta / cerrada). En modo claro usa sus variantes claras. ---
+_MATERIAL = {}
+EXT_LENGUAJE = {"py": "python", "pyw": "python", "js": "javascript", "mjs": "javascript", "cjs": "javascript",
+                "ts": "typescript", "jsx": "javascriptreact", "tsx": "typescriptreact", "sh": "shellscript",
+                "bash": "shellscript", "zsh": "shellscript", "yml": "yaml", "yaml": "yaml", "md": "markdown",
+                "txt": "plaintext", "ini": "ini", "cfg": "ini", "conf": "ini", "xml": "xml", "sql": "sql"}
+
+
+def material():
+    """Los datos del tema (material-icons.json de la versión más nueva instalada), o None si no está."""
+    if "datos" not in _MATERIAL:
+        _MATERIAL.update(datos=None, dir=None, iconos={})
+        candidatos = []
+        for base in (HOME / ".vscode/extensions", HOME / ".vscode-oss/extensions", HOME / ".cursor/extensions",
+                     HOME / ".windsurf/extensions"):
+            for d in base.glob("pkief.material-icon-theme-*/dist/material-icons.json"):
+                version = re.findall(r"\d+", d.parent.parent.name.rsplit("-", 1)[-1])
+                candidatos.append((tuple(int(x) for x in version), str(d)))
+        for _, archivo in sorted(candidatos, reverse=True):
+            try:
+                with open(archivo, encoding="utf-8") as f:
+                    _MATERIAL.update(datos=json.load(f), dir=os.path.dirname(archivo))
+                break
+            except (OSError, ValueError):
+                continue
+    return _MATERIAL["datos"]
+
+
+def icono_material(nombre, carpeta=False, abierta=False):
+    """El Gio.Icon de Material para ese archivo o carpeta, o None si el tema no está instalado."""
+    d = material()
+    if not d:
+        return None
+    luz = d.get("light", {}) if MODO["actual"] == "claro" else {}
+
+    def buscar(tabla, clave):
+        return (luz.get(tabla) or {}).get(clave) or (d.get(tabla) or {}).get(clave)
+
+    n = nombre.lower()
+    if carpeta:
+        ident = buscar("folderNamesExpanded" if abierta else "folderNames", n) or \
+            d.get("folderExpanded" if abierta else "folder")
+    else:
+        ident = buscar("fileNames", n)
+        partes = n.split(".")
+        for i in range(1, len(partes)):          # "a.test.ts": primero "test.ts", después "ts"
+            if ident:
+                break
+            ident = buscar("fileExtensions", ".".join(partes[i:]))
+        if not ident and len(partes) > 1 and partes[-1] in EXT_LENGUAJE:
+            ident = buscar("languageIds", EXT_LENGUAJE[partes[-1]])
+        ident = ident or d.get("file")
+    if ident not in _MATERIAL["iconos"]:
+        ruta = (d.get("iconDefinitions", {}).get(ident) or {}).get("iconPath")
+        ruta = os.path.normpath(os.path.join(_MATERIAL["dir"], ruta)) if ruta else None
+        _MATERIAL["iconos"][ident] = Gio.FileIcon.new(Gio.File.new_for_path(ruta)) if ruta and os.path.isfile(ruta) else None
+    return _MATERIAL["iconos"][ident]
+
+
 def colores_terminal():
     """(texto, fondo, paleta) de las terminales según el tema y el modo."""
     tema = TEMAS[TEMA["actual"]]
@@ -3358,6 +3419,8 @@ class Explorador:
         columna.add_attribute(estado, "markup", 5)
         self.arbol.append_column(columna)
         self.arbol.connect("test-expand-row", self._al_expandir)
+        self.arbol.connect("row-collapsed", lambda a, it, c: icono_material(self.modelo[it][6], True) and
+                           self.modelo.set_value(it, 0, icono_material(self.modelo[it][6], True)))
         self.arbol.connect("row-activated", self._al_activar)
         self.arbol.connect("button-press-event", self._click_arbol)
         archivos = Gtk.ScrolledWindow()
@@ -3551,8 +3614,8 @@ class Explorador:
         for e in entradas[:self.MAX_ENTRADAS]:
             dir_ = es_carpeta(e)
             nombre, estado = self._marcas(e.path, e.name, dir_)
-            icono = Gio.ThemedIcon.new("folder-symbolic") if dir_ else \
-                Gio.content_type_get_symbolic_icon(Gio.content_type_guess(e.name, None)[0])
+            icono = icono_material(e.name, dir_) or (Gio.ThemedIcon.new("folder-symbolic") if dir_ else
+                                                     Gio.content_type_get_symbolic_icon(Gio.content_type_guess(e.name, None)[0]))
             it = self.modelo.append(padre, [icono, nombre, e.path, dir_, False, estado, e.name])
             if dir_:
                 self.modelo.append(it, [None, "<i>…</i>", "", False, True, "", ""])   # para que tenga flechita
@@ -3560,6 +3623,9 @@ class Explorador:
             self.modelo.append(padre, [None, f"<i>… y {len(entradas) - self.MAX_ENTRADAS} más</i>", "", False, True, "", ""])
 
     def _al_expandir(self, arbol, it, camino):
+        abierta = icono_material(self.modelo[it][6], True, True)
+        if abierta:
+            self.modelo[it][0] = abierta
         if not self.modelo[it][4]:
             while self.modelo.iter_has_child(it):
                 self.modelo.remove(self.modelo.iter_children(it))
