@@ -1,0 +1,58 @@
+import json
+
+from orquesta import agentes as a
+
+
+def test_que_agente_corre_cada_comando():
+    assert a.agente_de("claude --model opus") == "claude"
+    assert a.agente_de("/opt/x/codex") == "codex"
+    assert a.agente_de("gemini -m flash") == "gemini"
+    assert a.agente_de("npm run dev") is None
+    assert (a.tipo_de(""), a.tipo_de("codex"), a.tipo_de("npm run dev")) == ("terminal", "agente", "comando")
+
+
+def test_estado_por_el_titulo_de_la_terminal():
+    assert a.estado_por_titulo("⠼ proyecto") == "trabajando"                    # Codex trabajando
+    assert a.estado_por_titulo("[ ! ] Action Required | proyecto") == "atencion"
+    assert a.estado_por_titulo("✦  Working… (proyecto)") == "trabajando"         # Gemini
+    assert a.estado_por_titulo("✋  Action Required (proyecto)") == "atencion"
+    assert a.estado_por_titulo("◇  Ready (proyecto)") == "quieto"
+    assert a.estado_por_titulo("") is None
+
+
+def test_pedido_de_una_vez_va_por_stdin():
+    for agente, esperado in (("claude", ["claude", "-p"]), ("codex", ["codex", "exec"]), ("gemini", ["gemini"])):
+        argv, entrada = a.pedido_agente(agente, "explícame esto")
+        assert argv[:len(esperado)] == esperado and entrada == "explícame esto"
+    assert "--ephemeral" in a.pedido_agente("codex", "x")[0]          # Codex no guarda la conversación
+
+
+def test_conversacion_codex_guardada(tmp_path, monkeypatch):
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    sid = "01a23cfb-d49a-70a2-b7f8-6676e92657ac"
+    carpeta = tmp_path / "sessions" / "2026" / "12" / "03"
+    carpeta.mkdir(parents=True)
+    (carpeta / f"rollout-2026-12-03T14-37-46-{sid}.jsonl").write_text("{}")
+    assert a.conversacion_codex(sid)
+    assert not a.conversacion_codex("01a23cfb-0000-0000-0000-000000000000")
+    assert not a.conversacion_codex("../../algo")                    # nada de rutas raras
+
+
+def test_notify_original_de_codex(tmp_path, monkeypatch):
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    assert a.notify_codex_original() is None
+    (tmp_path / "config.toml").write_text('notify = ["notify-send", "Codex"]\n')
+    assert a.notify_codex_original() == ["notify-send", "Codex"]
+
+
+def test_settings_de_gemini_suman_hooks_sin_perder_los_del_sistema(tmp_path, monkeypatch):
+    sistema = tmp_path / "sistema.json"
+    sistema.write_text(json.dumps({"general": {"x": 1}, "hooks": {"AfterAgent": [{"hooks": [{"command": "mio"}]}]}}))
+    monkeypatch.setenv("GEMINI_CLI_SYSTEM_SETTINGS_PATH", str(sistema))
+    monkeypatch.setattr(a, "GEMINI_SETTINGS", tmp_path / "gemini-settings.json")
+    a.escribir_hooks_gemini()
+    datos = json.loads((tmp_path / "gemini-settings.json").read_text())
+    assert datos["general"] == {"x": 1}
+    comandos = [h["command"] for g in datos["hooks"]["AfterAgent"] for h in g["hooks"]]
+    assert comandos[0] == "mio" and comandos[1].endswith("--hook gemini")
+    assert set(a.EVENTOS_GEMINI) <= set(datos["hooks"])
