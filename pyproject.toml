@@ -38,5 +38,6 @@ ignore = [
 known-first-party = ["orquesta"]
 
 [tool.pytest.ini_options]
+markers = ["gui: abre la app de verdad (necesita pantalla)"]
 testpaths = ["tests"]
 pythonpath = ["src"]

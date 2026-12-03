@@ -1,0 +1,107 @@
+"""Escenarios de interfaz: abren Orquesta de verdad, cada uno en su proceso (hace falta una pantalla).
+
+Cada uno usa una carpeta de datos temporal, repos y un vault de ejemplo, y agentes falsos (tests/integracion/falsos)
+en el PATH: nunca toca tu configuración, tus proyectos ni tus cuentas.
+"""
+import json
+import os
+import shutil
+import subprocess
+import sys
+
+import pytest
+from conftest import DATOS, REPO, RepoDePrueba
+
+AQUI = REPO / "tests" / "integracion"
+HAY_PANTALLA = bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
+pytestmark = [pytest.mark.gui, pytest.mark.skipif(not HAY_PANTALLA, reason="hace falta una pantalla (DISPLAY o WAYLAND_DISPLAY)")]
+
+
+def configurar(tmp_path, proyectos, **ventana):
+    cfg = tmp_path / "cfg"
+    cfg.mkdir()
+    (cfg / "proyectos.json").write_text(json.dumps({"proyectos": proyectos}))
+    (cfg / "sesion.json").write_text(json.dumps({"version": 1, "ventana": {"ancho": 1300, "alto": 820, **ventana},
+                                                 "seleccionado": proyectos[0]["nombre"] if proyectos else None}))
+
+
+def correr(escenario, tmp_path, *args):
+    salida_dir = REPO / "tests" / "salida"
+    salida_dir.mkdir(exist_ok=True)
+    entorno = dict(os.environ, ORQUESTA_DIR=str(tmp_path / "cfg"), ORQUESTA_TAREAS=str(tmp_path / "tareas"),
+                   XDG_CACHE_HOME=str(tmp_path / "cache"), FAKE_OUT=str(tmp_path / "falso.log"),
+                   GEMINI_FAKE_HOME=str(tmp_path / "gemini"), PATH=f"{AQUI / 'falsos'}{os.pathsep}{os.environ['PATH']}")
+    r = subprocess.run([sys.executable, str(AQUI / "escenarios" / escenario), *map(str, args)], env=entorno,
+                       capture_output=True, text=True, timeout=420)
+    ruido = ("Gtk-WARNING", "Gtk-CRITICAL", "Gdk-WARNING", "DeprecationWarning", "get_window_title")
+    errores = "\n".join(l for l in r.stderr.splitlines() if not any(x in l for x in ruido))
+    (salida_dir / f"{escenario[:-3]}.txt").write_text(r.stdout + "\n" + errores)
+    assert r.returncode == 0, (r.stdout + "\n" + errores)[-8000:]
+
+
+def repo_con_ramas(ruta):
+    """main con historia, un remoto, una rama que choca, una con un commit único y otra ya fusionada."""
+    r = RepoDePrueba(ruta)
+    r.commit("feat: archivo a", **{"a.txt": "linea uno\n"})
+    r.commit("feat: archivo b", **{"b.txt": "b\n"})
+    subprocess.run(["git", "init", "-q", "--bare", str(ruta) + "-remoto.git"], check=True)
+    r.git("remote", "add", "origin", str(ruta) + "-remoto.git")
+    r.git("push", "-q", "-u", "origin", "main")
+    r.git("switch", "-q", "-c", "feature/x")
+    r.commit("feat: x", **{"x.txt": "x\n"})
+    r.commit("feat: x dos", **{"x.txt": "x\nx2\n"})
+    r.git("switch", "-q", "main")
+    r.commit("feat: archivo c", **{"c.txt": "c\n"})
+    r.git("branch", "vieja", "main~1")
+    r.git("switch", "-q", "-c", "solita")
+    r.commit("feat: solita", **{"s.txt": "s\n"})
+    r.git("switch", "-q", "-c", "choque", "main")
+    r.commit("fix: a distinto", **{"a.txt": "linea de choque\n"})
+    r.git("switch", "-q", "main")
+    r.commit("fix: a en main", **{"a.txt": "linea de main\n"})
+    return r
+
+
+def test_git(tmp_path):
+    r = repo_con_ramas(tmp_path / "repo")
+    configurar(tmp_path, [{"nombre": "repo", "ruta": str(r.ruta), "paneles": [""]}],
+               explorador={"visible": True, "pagina": "git", "ancho": 320})
+    correr("git.py", tmp_path, r.ruta)
+
+
+def test_agentes(tmp_path):
+    r = RepoDePrueba(tmp_path / "repo")
+    r.commit("inicio", **{"a.txt": "a\n"})
+    configurar(tmp_path, [{"nombre": "demo", "ruta": str(r.ruta), "paneles": [""]}])
+    correr("agentes.py", tmp_path, r.ruta)
+
+
+def test_apariencia(tmp_path):
+    carpeta = tmp_path / "proyecto"
+    carpeta.mkdir()
+    configurar(tmp_path, [{"nombre": "uno", "ruta": str(carpeta), "paneles": [""]},
+                          {"nombre": "dos", "ruta": str(carpeta), "paneles": [""]}], tema="rustico")
+    correr("apariencia.py", tmp_path)
+
+
+def test_explorador(tmp_path):
+    r = RepoDePrueba(tmp_path / "repo")
+    r.commit("inicio", **{".gitignore": "node_modules/\n", "a.txt": "a\n", "b.txt": "b\n", "src__main.py": "print(1)\n"})
+    r.git("switch", "-q", "-c", "feature/y")
+    r.commit("feat: y", **{"y.txt": "y\n"})
+    r.git("switch", "-q", "main")
+    r.escribir("a.txt", "cambiado\n")
+    r.escribir("nuevo.txt", "nuevo\n")
+    r.escribir("node_modules/paquete/index.js", "")
+    configurar(tmp_path, [{"nombre": "repo", "ruta": str(r.ruta), "paneles": [""]}],
+               explorador={"visible": True, "pagina": "archivos", "ancho": 320})
+    correr("explorador.py", tmp_path, r.ruta)
+
+
+def test_notas(tmp_path):
+    vault = tmp_path / "vault"
+    shutil.copytree(DATOS / "vault", vault)
+    carpeta = tmp_path / "proyecto"
+    carpeta.mkdir()
+    configurar(tmp_path, [{"nombre": "uno", "ruta": str(carpeta), "paneles": [""]}], notas={"vault": str(vault)})
+    correr("notas.py", tmp_path, vault)

@@ -1,0 +1,64 @@
+#!/usr/bin/env python3
+"""Gemini CLI falso: hace lo que dice su documentación (hooks en los settings de sistema, título, --resume, -p, -i)."""
+import json, os, subprocess, sys, time, uuid
+OUT = os.environ["FAKE_OUT"]
+def log(t):
+    with open(OUT, "a") as f:
+        f.write(t + "\n")
+args = sys.argv[1:]
+log("GEMINI " + " ".join(args)[:200])
+if "-p" in args:
+    entrada = sys.stdin.read()
+    open(OUT + ".gemini-prompt", "w").write(entrada + "\n[-p] " + args[args.index("-p") + 1])
+    print("Loaded cached credentials.", file=sys.stderr)
+    print("feat: mensaje de gemini falso")
+    sys.exit(0)
+ruta = os.environ.get("GEMINI_CLI_SYSTEM_SETTINGS_PATH")
+settings = json.load(open(ruta)) if ruta else {}
+sid = args[args.index("--resume") + 1] if "--resume" in args else str(uuid.uuid4())
+transcript = os.path.join(os.environ["GEMINI_FAKE_HOME"], "chats", f"session-{sid}.json")
+def hook(evento, **extra):
+    for grupo in settings.get("hooks", {}).get(evento, []):
+        for h in grupo.get("hooks", []):
+            datos = {"session_id": sid, "transcript_path": transcript, "cwd": os.getcwd(), "hook_event_name": evento,
+                     "timestamp": "2026-12-03T00:00:00Z", **extra}
+            r = subprocess.run(h["command"], shell=True, input=json.dumps(datos), capture_output=True, text=True,
+                               timeout=h.get("timeout", 60000) / 1000)
+            try:
+                json.loads(r.stdout)
+                ok = "json-ok"
+            except Exception:
+                ok = f"json-MAL {r.stdout!r}"
+            log(f"HOOK {evento} -> {ok}")
+def titulo(t):
+    sys.stdout.write(f"\033]0;{t}\007"); sys.stdout.flush()
+carpeta = os.path.basename(os.getcwd())
+hook("SessionStart", source="resume" if "--resume" in args else "startup")
+titulo(f"◇  Ready ({carpeta})")
+print("Gemini falso. " + ("Retomando " + sid if "--resume" in args else "Sesión nueva " + sid), flush=True)
+def turno(texto):
+    log("RECIBE " + texto)
+    hook("BeforeAgent", prompt=texto)
+    titulo(f"✦  Working… ({carpeta})")
+    time.sleep(1.2)
+    if "PERMISO" in texto:
+        hook("Notification", notification_type="ToolPermission", message="Gemini quiere ejecutar: touch x", details={})
+        titulo(f"✋  Action Required ({carpeta})")
+        print("¿Permitir? (s/n)", flush=True)
+        log("PERMISO-RESPUESTA " + sys.stdin.readline().strip())
+        titulo(f"✦  Working… ({carpeta})")
+        time.sleep(0.6)
+    os.makedirs(os.path.dirname(transcript), exist_ok=True)
+    open(transcript, "w").write("{}")
+    hook("AfterAgent", prompt=texto, prompt_response="hecho", stop_hook_active=False)
+    titulo(f"◇  Ready ({carpeta})")
+    print("Respuesta a: " + texto, flush=True)
+if "--prompt-interactive" in args:
+    turno(args[args.index("--prompt-interactive") + 1])
+while True:
+    linea = sys.stdin.readline()
+    if not linea:
+        break
+    if linea.strip():
+        turno(linea.strip())
+hook("SessionEnd", reason="exit")
