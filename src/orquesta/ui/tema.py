@@ -21,6 +21,8 @@ CSS = b"""
 .fila-proyecto { padding: 8px 10px; }
 .fila-tarea { padding: 5px 10px 5px 26px; }
 .fila-proyecto .ruta { font-size: smaller; opacity: 0.55; }
+.agregar-proyecto { margin: 4px 6px; padding: 6px 10px; opacity: 0.7; }
+.agregar-proyecto:hover { opacity: 1; }
 .fila-proyecto.cerrado .nombre { opacity: 0.45; }
 .info-git { font-size: smaller; opacity: 0.75; }
 .estado { font-size: smaller; }
