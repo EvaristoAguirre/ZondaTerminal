@@ -1,0 +1,127 @@
+"""Agentes de código (Claude Code, Codex, Gemini CLI): cómo se abren, retoman y avisan."""
+import os
+import re
+import shlex
+import shutil
+import sys
+from pathlib import Path
+
+from orquesta import config
+from orquesta.config import GEMINI_SETTINGS, HOME, HOOKS, escribir_json, leer_json
+from orquesta.sistema import entorno_interactivo
+
+
+EVENTOS_CLAUDE = ["SessionStart", "UserPromptSubmit", "PostToolUse", "Notification", "Stop", "SessionEnd"]
+EVENTOS_GEMINI = ["SessionStart", "BeforeAgent", "AfterAgent", "Notification", "SessionEnd"]
+# Agentes de código: cómo se llama cada uno, su comando y cómo se instala.
+AGENTES = {
+    "claude": {"nombre": "Claude", "largo": "Claude Code", "glifo": "✳", "bin": "claude",
+               "instalar": "curl -fsSL https://claude.ai/install.sh | bash", "web": "https://claude.com/claude-code"},
+    "codex": {"nombre": "Codex", "largo": "Codex CLI", "glifo": "◎", "bin": "codex",
+              "instalar": "npm install -g @openai/codex", "web": "https://developers.openai.com/codex/cli"},
+    "gemini": {"nombre": "Gemini", "largo": "Gemini CLI", "glifo": "✦", "bin": "gemini",
+               "instalar": "npm install -g @google/gemini-cli", "web": "https://geminicli.com"},
+}
+AGENTE = {"defecto": "claude"}   # el de los proyectos que no eligieron otro (menú ☰ → Agente por defecto)
+GIRANDO = set("⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏⠁⠂⠄⡀⢀⠠⠐⠈")
+
+
+def agente_de(cmd):
+    """Qué agente corre este comando ("claude", "codex", "gemini"), o None si es otra cosa."""
+    partes = cmd.split()
+    nombre = os.path.basename(partes[0]) if partes else ""
+    return next((clave for clave, a in AGENTES.items() if a["bin"] == nombre), None)
+
+
+def tipo_de(cmd):
+    if not cmd.strip():
+        return "terminal"
+    return "agente" if agente_de(cmd) else "comando"
+
+
+def nombre_agente(clave):
+    return AGENTES.get(clave or "claude", AGENTES["claude"])["nombre"]
+
+
+_RUTAS_AGENTES = {}
+
+
+def ruta_agente(clave, refrescar=False):
+    """Dónde está instalado el agente (con el PATH de tus terminales), o None si no está."""
+    guardada = _RUTAS_AGENTES.get(clave)
+    if refrescar or clave not in _RUTAS_AGENTES or (guardada and not os.path.exists(guardada)):
+        _RUTAS_AGENTES[clave] = shutil.which(AGENTES[clave]["bin"], path=entorno_interactivo().get("PATH"))
+    return _RUTAS_AGENTES[clave]
+
+
+def estado_por_titulo(titulo):
+    """Codex y Gemini muestran en el título de la terminal en qué están: algo girando (o ✦) = trabajando,
+    "Action Required" (o ✋) = te pide permiso, cualquier otra cosa = quieto."""
+    t = (titulo or "").strip()
+    if not t:
+        return None
+    if "Action Required" in t or t.startswith("✋"):
+        return "atencion"
+    if t[0] in GIRANDO or t.startswith("✦"):
+        return "trabajando"
+    return "quieto"
+
+
+def hogar_codex():
+    return Path(os.environ.get("CODEX_HOME") or HOME / ".codex")
+
+
+def conversacion_codex(sid):
+    """¿Codex tiene guardada esa conversación? (se retoma con `codex resume <id>`)"""
+    if not sid or not re.fullmatch(r"[0-9a-fA-F-]{8,64}", sid):
+        return False
+    return any((hogar_codex() / "sessions").glob(f"*/*/*/rollout-*-{sid}.jsonl"))
+
+
+def notify_codex_original():
+    """El `notify` que tengas en ~/.codex/config.toml: Orquesta pone el suyo y le reenvía el aviso al tuyo."""
+    try:
+        import tomllib
+        with open(hogar_codex() / "config.toml", "rb") as f:
+            valor = tomllib.load(f).get("notify")
+    except Exception:
+        return None
+    return valor if isinstance(valor, list) and valor and all(isinstance(x, str) for x in valor) else None
+
+
+def pedido_agente(agente, prompt):
+    """Un pedido de una sola vez, sin herramientas y sin guardar la conversación: (argv, texto que va por stdin)."""
+    if agente == "codex":
+        return ["codex", "exec", "--skip-git-repo-check", "--ephemeral", "-s", "read-only", "--color", "never",
+                "-c", 'model_reasoning_effort="low"'], prompt
+    if agente == "gemini":
+        return ["gemini", "-m", "flash", "-o", "text", "-p", "Responde a lo de arriba."], prompt
+    return ["claude", "-p", "--model", "haiku", "--no-session-persistence", "--tools", "", "--strict-mcp-config"], prompt
+
+
+def escribir_hooks():
+    """Settings que se le pasan a cada Claude con --settings: avisan a Orquesta de lo que pasa."""
+    comando = f"{shlex.quote(sys.executable)} {shlex.quote(str(config.SCRIPT))} --hook"
+    hooks = {}
+    for evento in EVENTOS_CLAUDE:
+        entrada = {"hooks": [{"type": "command", "command": comando, "timeout": 10}]}
+        if evento == "PostToolUse":
+            entrada["matcher"] = "*"
+        hooks[evento] = [entrada]
+    escribir_json(HOOKS, {"hooks": hooks})
+
+
+def escribir_hooks_gemini():
+    """Settings de sistema para Gemini CLI (solo en los paneles de Orquesta, vía GEMINI_CLI_SYSTEM_SETTINGS_PATH):
+    los de /etc/gemini-cli si los tienes, más unos hooks que le avisan a Orquesta en qué está."""
+    original = Path(os.environ.get("GEMINI_CLI_SYSTEM_SETTINGS_PATH") or "/etc/gemini-cli/settings.json")
+    datos = leer_json(original, {}) if original != GEMINI_SETTINGS else {}
+    datos = datos if isinstance(datos, dict) else {}
+    hooks = datos.get("hooks") if isinstance(datos.get("hooks"), dict) else {}
+    comando = f"{shlex.quote(sys.executable)} {shlex.quote(str(config.SCRIPT))} --hook gemini"
+    for evento in EVENTOS_GEMINI:
+        lista = [h for h in hooks.get(evento) or [] if isinstance(h, dict)]
+        lista.append({"matcher": "*", "hooks": [{"type": "command", "name": "orquesta", "command": comando, "timeout": 10000}]})
+        hooks[evento] = lista
+    datos["hooks"] = hooks
+    escribir_json(GEMINI_SETTINGS, datos)
