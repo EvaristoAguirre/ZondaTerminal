@@ -102,7 +102,8 @@ gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
 gi.require_version("Pango", "1.0")
 gi.require_version("Vte", "2.91")
-from gi.repository import Gdk, Gio, GLib, GObject, Gtk, Pango, Vte  # noqa: E402
+gi.require_version("GdkPixbuf", "2.0")
+from gi.repository import Gdk, GdkPixbuf, Gio, GLib, GObject, Gtk, Pango, Vte  # noqa: E402
 import cairo  # noqa: E402
 
 try:   # WebKitGTK para ver las notas con formato (si no está, las notas se abren para editar)
@@ -301,8 +302,16 @@ EXT_LENGUAJE = {"py": "python", "pyw": "python", "js": "javascript", "mjs": "jav
                 "txt": "plaintext", "ini": "ini", "cfg": "ini", "conf": "ini", "xml": "xml", "sql": "sql"}
 
 
+_MATERIAL_LOCK = threading.Lock()
+
+
 def material():
     """Los datos del tema (material-icons.json de la versión más nueva instalada), o None si no está."""
+    with _MATERIAL_LOCK:
+        return _cargar_material()
+
+
+def _cargar_material():
     if "datos" not in _MATERIAL:
         _MATERIAL.update(datos=None, dir=None, iconos={})
         candidatos = []
@@ -346,10 +355,47 @@ def icono_material(nombre, carpeta=False, abierta=False):
             ident = buscar("languageIds", EXT_LENGUAJE[partes[-1]])
         ident = ident or d.get("file")
     if ident not in _MATERIAL["iconos"]:
+        # Se dibuja una vez a imagen y se guarda: un ícono de archivo SVG GTK lo vuelve a leer en cada dibujado.
         ruta = (d.get("iconDefinitions", {}).get(ident) or {}).get("iconPath")
         ruta = os.path.normpath(os.path.join(_MATERIAL["dir"], ruta)) if ruta else None
-        _MATERIAL["iconos"][ident] = Gio.FileIcon.new(Gio.File.new_for_path(ruta)) if ruta and os.path.isfile(ruta) else None
+        imagen = None
+        if ruta and os.path.isfile(ruta):
+            try:
+                escala = _MATERIAL.get("escala") or escala_pantalla()
+                imagen = GdkPixbuf.Pixbuf.new_from_file_at_size(ruta, 16 * escala, 16 * escala)
+            except GLib.Error:
+                imagen = None
+        _MATERIAL["iconos"][ident] = imagen
     return _MATERIAL["iconos"][ident]
+
+
+def escala_pantalla():
+    pantalla = Gdk.Display.get_default()
+    return pantalla.get_monitor(0).get_scale_factor() if pantalla and pantalla.get_n_monitors() else 1
+
+
+def precargar_iconos():
+    """Al arrancar, en un hilo: lee el tema y deja listos los íconos más comunes. Pasar cada SVG a imagen tarda
+    unos 3 ms la primera vez; así no se espera eso al elegir un proyecto o abrir una carpeta."""
+    _MATERIAL["escala"] = escala_pantalla()    # esto toca la pantalla: en el hilo principal
+
+    def trabajo():
+        if not material():
+            return
+        for nombre in (".gitignore", ".env", "dockerfile", "docker-compose.yml", "package.json", "package-lock.json",
+                       "pnpm-lock.yaml", "readme.md", "claude.md", "license", "makefile", "requirements.txt",
+                       "pyproject.toml", "tsconfig.json", "x.py", "x.js", "x.ts", "x.tsx", "x.jsx", "x.json", "x.md",
+                       "x.yml", "x.yaml", "x.toml", "x.txt", "x.lock", "x.sh", "x.html", "x.css", "x.scss", "x.sql",
+                       "x.php", "x.ini", "x.xml", "x.svg", "x.png", "x.jpg", "x.pdf", "x.log", "x.pyc", "x.vue", "x.go"):
+            icono_material(nombre)
+        for carpeta in ("x", "src", "tests", "test", "docs", "scripts", "node_modules", ".git", ".github", ".vscode",
+                        ".venv", "venv", "__pycache__", "dist", "build", "public", "assets", "components", "config",
+                        "core", "api", "app", "lib", "utils", ".claude", "templates", "migrations", "routes",
+                        "services", "models", "views", "static", "images", ".next", "styles", "hooks", "pages"):
+            icono_material(carpeta, True)
+            icono_material(carpeta, True, True)
+
+    threading.Thread(target=trabajo, daemon=True).start()
 
 
 def imagen_archivo(nombre, carpeta=False):
@@ -1747,8 +1793,8 @@ class Revisor:
         if texto or ocupado:
             self.lbl_resultado.set_text(texto)
 
-    def actualizar_sync(self):
-        e = self.p.estado_remoto()
+    def actualizar_sync(self, e=None):
+        e = e or self.p.estado_remoto()
         if not e:
             return
         self.selector.actualizar()
@@ -1965,18 +2011,28 @@ class Revisor:
     def refresco_suave(self):
         """Cada pocos segundos: si algo cambió en git (Claude editó, hiciste un commit en la terminal), rearma la lista."""
         raiz = self.raiz()
-        if not raiz or not os.path.isdir(raiz):
+        if not raiz or not os.path.isdir(raiz) or getattr(self, "_suave_en_curso", False):
             return
-        ref = (git_ok(raiz, "merge-base", self.p.base, "HEAD") or self.p.base) if self.p.padre else "HEAD"
-        firma = (salida_de(["git", "-C", raiz, "diff", "--numstat", "-z", "-M", ref]),
-                 salida_de(["git", "-C", raiz, "diff", "--name-status", "-z", "-M", ref]),
-                 salida_de(["git", "-C", raiz, "ls-files", "--others", "--exclude-standard", "-z"]),
-                 tuple(sorted(estado_index(raiz).items())))
-        firma = tuple(f.strip() if isinstance(f, str) else f for f in firma)
-        if firma != tuple(f.strip() if isinstance(f, str) else f for f in getattr(self, "firma", ())):
-            self.actualizar()
-        else:
-            self.actualizar_sync()
+        self._suave_en_curso = True
+        p = self.p
+
+        def leer():   # en un hilo: son 4 comandos de git y no hace falta trabar la ventana
+            ref = (git_ok(raiz, "merge-base", p.base, "HEAD") or p.base) if p.padre else "HEAD"
+            firma = (salida_de(["git", "-C", raiz, "diff", "--numstat", "-z", "-M", ref]),
+                     salida_de(["git", "-C", raiz, "diff", "--name-status", "-z", "-M", ref]),
+                     salida_de(["git", "-C", raiz, "ls-files", "--others", "--exclude-standard", "-z"]),
+                     tuple(sorted(estado_index(raiz).items())))
+            GLib.idle_add(aplicar, tuple(f.strip() if isinstance(f, str) else f for f in firma), p.estado_remoto())
+
+        def aplicar(firma, remoto):
+            self._suave_en_curso = False
+            if firma != tuple(f.strip() if isinstance(f, str) else f for f in getattr(self, "firma", ())):
+                self.actualizar()
+            else:
+                self.actualizar_sync(remoto)
+            return False
+
+        threading.Thread(target=leer, daemon=True).start()
 
     def _fila(self, a):
         fila = Gtk.ListBoxRow()
@@ -3381,6 +3437,30 @@ COLORES_GIT = {"M": "#e2c08d", "A": "#73c991", "?": "#73c991", "D": "#f38ba8", "
 CARRILES = ["#539bf5", "#e5534b", "#57ab5a", "#e3b341", "#986ee2", "#39c5cf", "#e275ad", "#f0883e"]
 
 
+def estados_git(raiz):
+    """(estado de cada archivo, rutas ignoradas, carpetas con cambios) según git status. Se puede llamar desde un hilo.
+    --ignored=matching no entra en las carpetas ignoradas: con --ignored a secas, un node_modules frío tardaba 1,5 s."""
+    estados, ignorados, carpetas = {}, set(), set()
+    t = salida_de(["git", "-C", raiz, "status", "--porcelain=v1", "-z", "--ignored=matching"]).split("\0")
+    i = 0
+    while i < len(t):
+        entrada = t[i]
+        i += 1
+        if len(entrada) < 4:
+            continue
+        xy, ruta = entrada[:2], entrada[3:].rstrip("/")
+        if xy[0] in "RC":
+            i += 1   # la ruta vieja viene en el siguiente
+        if xy == "!!":
+            ignorados.add(ruta)
+            continue
+        estados[ruta] = "?" if xy == "??" else ("U" if "U" in xy else (xy[1] if xy[1] != " " else xy[0]))
+        partes = ruta.split("/")
+        for k in range(1, len(partes) + (1 if entrada.endswith("/") else 0)):
+            carpetas.add("/".join(partes[:k]))
+    return estados, ignorados, carpetas
+
+
 class Explorador:
     MAX_ENTRADAS = 2000
     COMMITS = 300
@@ -3530,27 +3610,8 @@ class Explorador:
 
     # --- estado de git de cada archivo (como los colores de VS Code) ---
     def _leer_estados(self):
-        self.estados, self.ignorados, self.carpetas_con_cambios = {}, set(), set()
         raiz = self.raiz_git()
-        if not raiz:
-            return
-        t = salida_de(["git", "-C", raiz, "status", "--porcelain=v1", "-z", "--ignored"]).split("\0")
-        i = 0
-        while i < len(t):
-            entrada = t[i]
-            i += 1
-            if len(entrada) < 4:
-                continue
-            xy, ruta = entrada[:2], entrada[3:].rstrip("/")
-            if xy[0] in "RC":
-                i += 1   # la ruta vieja viene en el siguiente
-            if xy == "!!":
-                self.ignorados.add(ruta)
-                continue
-            self.estados[ruta] = "?" if xy == "??" else ("U" if "U" in xy else (xy[1] if xy[1] != " " else xy[0]))
-            partes = ruta.split("/")
-            for k in range(1, len(partes) + (1 if entrada.endswith("/") else 0)):
-                self.carpetas_con_cambios.add("/".join(partes[:k]))
+        self.estados, self.ignorados, self.carpetas_con_cambios = estados_git(raiz) if raiz else ({}, set(), set())
 
     def _relativa(self, ruta):
         raiz = self.raiz_git()
@@ -3646,15 +3707,27 @@ class Explorador:
         """Cada tanto: vuelve a pintar los colores de git sin cerrar las carpetas abiertas."""
         if not self.visible or not self.p or self.paginas.get_visible_child_name() != "archivos":
             return
-        self._leer_estados()
+        raiz, p = self.raiz_git(), self.p
+        if not raiz or getattr(self, "_estados_en_curso", False):
+            return
+        self._estados_en_curso = True
 
         def repintar(_m, _camino, it):
             fila = self.modelo[it]
             if fila[2]:
-                fila[1], fila[5] = self._marcas(fila[2], fila[6], fila[3])
+                nuevo = self._marcas(fila[2], fila[6], fila[3])
+                if (fila[1], fila[5]) != nuevo:
+                    fila[1], fila[5] = nuevo
             return False
 
-        self.modelo.foreach(repintar)
+        def aplicar(datos):
+            self._estados_en_curso = False
+            if self.p is p:
+                self.estados, self.ignorados, self.carpetas_con_cambios = datos
+                self.modelo.foreach(repintar)
+            return False
+
+        threading.Thread(target=lambda: GLib.idle_add(aplicar, estados_git(raiz)), daemon=True).start()
 
     def _al_activar(self, arbol, camino, _col):
         fila = self.modelo[camino]
@@ -3725,42 +3798,73 @@ class Explorador:
 
     # --- git ---
     def _cargar_git(self):
-        for fila in self.lista_ramas.get_children():
-            fila.destroy()
-        buf = self.grafo.get_buffer()
-        buf.set_text("")
-        self.commits_por_linea = {}
+        """Lee git en un hilo (en repos grandes son cientos de ms) y pinta cuando llega; la ventana no se traba."""
         raiz = self.raiz_git()
+        if not raiz or getattr(self, "_git_de", None) is not self.p:
+            for fila in self.lista_ramas.get_children():
+                fila.destroy()
+            self.grafo.get_buffer().set_text("")
+            self.commits_por_linea = {}
+        self._git_de = self.p
         if not raiz:
             self.lbl_rama.set_markup("<i>Este proyecto no es un repositorio git.</i>")
             self.expansor_ramas.hide()
             self.fila_sync.hide()
             return
+        self._gen_git = getattr(self, "_gen_git", 0) + 1
+        gen, p = self._gen_git, self.p
+
+        def leer():
+            datos = self._datos_git(p, raiz)
+            GLib.idle_add(lambda: gen == self._gen_git and self.p is p and self._pintar_git(datos) and False)
+
+        threading.Thread(target=leer, daemon=True).start()
+
+    def _datos_git(self, p, raiz):
+        """Todo lo que muestra la pestaña Git (sin tocar la interfaz: corre en un hilo)."""
+        formato = "%(refname:short)\t%(committerdate:relative)"
+        return {
+            "e": p.estado_remoto() or {},
+            "actual": git_ok(raiz, "rev-parse", "--abbrev-ref", "HEAD") or "?",
+            "sync": git_ok(raiz, "rev-list", "--left-right", "--count", "@{upstream}...HEAD"),
+            "cambios": len((salida_de(["git", "-C", raiz, "status", "--porcelain"]) or "").splitlines()),
+            "remotos": set((git_ok(raiz, "remote") or "").split()),
+            "locales": [l.split("\t") for l in (git_ok(raiz, "for-each-ref", "--sort=-committerdate", f"--format={formato}",
+                                                         "refs/heads") or "").splitlines()],
+            "remotas": [l.split("\t") for l in (git_ok(raiz, "for-each-ref", "--sort=-committerdate", f"--format={formato}",
+                                                         "refs/remotes") or "").splitlines()],
+            "grafo": salida_de(["git", "-C", raiz, "log", "--graph", "--all", "--date-order", "-n", str(self.COMMITS),
+                                "--color=never", "--format=%x1f%h%x1f%D%x1f%s%x1f%ar"]),
+        }
+
+    def _pintar_git(self, d):
+        for fila in self.lista_ramas.get_children():
+            fila.destroy()
+        buf = self.grafo.get_buffer()
+        buf.set_text("")
+        self.commits_por_linea = {}
         self.expansor_ramas.show()
         self.fila_sync.show()
-        e = self.p.estado_remoto() or {}
+        e = d["e"]
         self.botones_sync["pull"].set_label(f"↓ Pull {e['atras']}" if e.get("atras") else "↓ Pull")
         self.botones_sync["pull"].set_sensitive(bool(e.get("upstream")))
         self.botones_sync["push"].set_label(("↑ Push " + str(e["adelante"]) if e.get("adelante") else "↑ Push")
                                             if e.get("upstream") else "↑ Publicar")
         self.botones_sync["push"].set_sensitive(bool(e.get("remotos")) and bool(e.get("rama")))
         self.botones_sync["fetch"].set_sensitive(bool(e.get("remotos")))
-        actual = git_ok(raiz, "rev-parse", "--abbrev-ref", "HEAD") or "?"
+        actual = d["actual"]
         texto = f"<b>⎇ {GLib.markup_escape_text(actual)}</b>"
-        sync = git_ok(raiz, "rev-list", "--left-right", "--count", "@{upstream}...HEAD")
+        sync = d["sync"]
         if sync and len(sync.split()) == 2:
             atras, adelante = sync.split()
             texto += f"   <span foreground='{tono('#7f849c')}'>↓{atras} ↑{adelante}</span>"
-        cambios = len((salida_de(["git", "-C", raiz, "status", "--porcelain"]) or "").splitlines())
+        cambios = d["cambios"]
         if cambios:
             texto += f"   <span foreground='{tono('#e2c08d')}'>{plural(cambios, 'cambio')} sin commitear</span>"
         self.lbl_rama.set_markup(texto)
 
-        remotos = set((git_ok(raiz, "remote") or "").split())
-        formato = "%(refname:short)\t%(committerdate:relative)"
-        locales = [l.split("\t") for l in (git_ok(raiz, "for-each-ref", "--sort=-committerdate", f"--format={formato}", "refs/heads") or "").splitlines()]
-        remotas = [l.split("\t") for l in (git_ok(raiz, "for-each-ref", "--sort=-committerdate", f"--format={formato}", "refs/remotes") or "").splitlines()]
-        remotas = [r for r in remotas if not r[0].endswith("/HEAD") and r[0] not in remotos]
+        remotos, locales = d["remotos"], d["locales"]
+        remotas = [r for r in d["remotas"] if not r[0].endswith("/HEAD") and r[0] not in remotos]
         for nombre, cuando in [(r[0], r[1] if len(r) > 1 else "") for r in locales]:
             self.lista_ramas.add(self._fila_rama(nombre, cuando, nombre == actual, False))
         for nombre, cuando in [(r[0], r[1] if len(r) > 1 else "") for r in remotas[:50]]:
@@ -3768,8 +3872,7 @@ class Explorador:
         self.lista_ramas.show_all()
         self.expansor_ramas.set_label(f"Ramas ({len(locales)} locales" + (f", {len(remotas)} remotas)" if remotas else ")"))
 
-        salida = salida_de(["git", "-C", raiz, "log", "--graph", "--all", "--date-order", "-n", str(self.COMMITS),
-                            "--color=never", "--format=%x1f%h%x1f%D%x1f%s%x1f%ar"])
+        salida = d["grafo"]
         for n, linea in enumerate(salida.splitlines()):
             partes = linea.split("\x1f")
             for i, ch in enumerate(partes[0]):
@@ -3799,6 +3902,7 @@ class Explorador:
             buf.insert(buf.get_end_iter(), "\n")
         if not salida.strip():
             buf.insert_with_tags_by_name(buf.get_end_iter(), "Todavía no hay commits.", "tenue")
+        return False
 
     def _sincronizar(self, cual):
         p = self.p
@@ -8469,6 +8573,7 @@ class Orquesta(Gtk.Application):
         DIR.mkdir(parents=True, exist_ok=True)
         escribir_hooks()
         escribir_hooks_gemini()
+        precargar_iconos()
         threading.Thread(target=entorno_interactivo, daemon=True).start()
         MODO["actual"] = "claro" if leer_json(SESION, {}).get("ventana", {}).get("modo") == "claro" else "oscuro"
         poner_variante_gtk(MODO["actual"] == "claro")
