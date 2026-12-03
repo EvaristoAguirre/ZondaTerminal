@@ -1,6 +1,7 @@
 """Modo hook: lo ejecutan los agentes en cada evento. No carga GTK, para ser rápido."""
 
 import json
+import logging
 import os
 import re
 import subprocess
@@ -8,6 +9,8 @@ import sys
 import time
 
 from orquesta.config import EVENTOS
+
+log = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
 # Modo hook: lo ejecuta el agente en cada evento. Rápido y sin imprimir nada
@@ -60,8 +63,8 @@ def modo_hook():
         tmp = EVENTOS / f".{panel}.tmp"
         tmp.write_text(json.dumps(info))
         tmp.replace(EVENTOS / f"{panel}.json")
-    except Exception:
-        pass
+    except Exception:  # un hook nunca puede cortar al agente: el problema queda en el registro
+        log.exception("hook de %s", agente)
     finally:
         if agente == "gemini":
             print("{}")  # Gemini lee la salida de sus hooks como JSON

@@ -1,6 +1,7 @@
 """La vista del Vault: leer y editar las notas de Obsidian."""
 
 import json
+import logging
 import os
 import re
 import threading
@@ -34,6 +35,8 @@ from orquesta.textos import URL, bonita, plural
 from orquesta.ui.gtk import Gdk, Gio, GLib, Gtk, Pango, WebKit2
 from orquesta.ui.iconos import icono_archivo, icono_material, imagen_archivo
 from orquesta.ui.tema import etiqueta_color, pintar, tematizar
+
+log = logging.getLogger(__name__)
 
 
 class Notas:
@@ -487,6 +490,7 @@ class Notas:
             try:
                 nuevo = boveda.escanear()
             except Exception:
+                log.exception("no pude leer el vault %s", boveda.raiz)
                 nuevo = None
             GLib.idle_add(self._escaneado, boveda, nuevo)
 
@@ -817,7 +821,8 @@ class Notas:
         try:
             valor = resultado.get_js_value() if hasattr(resultado, "get_js_value") else resultado
             datos = json.loads(valor.to_string())
-        except Exception:
+        except Exception:  # un mensaje raro de la página no tiene que cortar nada
+            log.debug("mensaje de la página que no se entendió", exc_info=True)
             return
         if datos.get("t") == "y":
             self.frac = max(0.0, min(1.0, float(datos.get("f") or 0)))

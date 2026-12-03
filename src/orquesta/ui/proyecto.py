@@ -1,5 +1,6 @@
 """Un proyecto o tarea: su fila en la lista, sus paneles y su barra."""
 
+import logging
 import os
 import re
 import shlex
@@ -19,6 +20,8 @@ from orquesta.ui.revisor import Revisor
 from orquesta.ui.selector_ramas import SelectorRamas
 from orquesta.ui.tema import OBJETIVO_ARRASTRE, iniciales, pintar, tematizar, vestir_boton
 from orquesta.ui.vista_commit import VistaCommit
+
+log = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
 # Un proyecto = una carpeta + sus paneles. Una tarea es un proyecto con `padre`:
@@ -596,8 +599,8 @@ class Proyecto:
             _, x, y, _ = fila.get_window().get_device_position(contexto.get_device())
             superficie.set_device_offset(-max(0, min(a.width, x - a.x)), -max(0, min(a.height, y - a.y)))
             Gtk.drag_set_icon_surface(contexto, superficie)
-        except Exception:
-            pass  # sin dibujo propio: GTK usa el ícono de arrastre por defecto
+        except Exception:  # sin dibujo propio: GTK usa el ícono de arrastre por defecto
+            log.debug("no pude dibujar la fila arrastrada", exc_info=True)
 
     # --- abrir / cerrar ---
     def abrir(self, paneles=None):

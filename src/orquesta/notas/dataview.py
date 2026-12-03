@@ -2,12 +2,15 @@
 
 import datetime
 import functools
+import logging
 import os
 import re
 from urllib.parse import urlencode
 
 from orquesta.notas.markdown import Markdown
 from orquesta.notas.texto import _attr, _esc
+
+log = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
 # Dataview: las consultas ```dataview (TABLE, LIST, TASK) se resuelven acá, con el índice del vault.
@@ -585,6 +588,7 @@ class Dataview:
         except RecursionError:
             problema = "la consulta es demasiado anidada"
         except Exception as e:  # una consulta rara no tiene que romper la nota
+            log.debug("consulta de Dataview que no se pudo resolver", exc_info=True)
             problema = f"no pude resolverla ({type(e).__name__}: {e})"
         return f'<div class="dv-error"><b>Dataview:</b> {_esc(problema)}<pre><code>{_esc(codigo)}</code></pre></div>'
 

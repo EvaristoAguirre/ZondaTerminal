@@ -1,5 +1,6 @@
 """Agentes de código (Claude Code, Codex, Gemini CLI): cómo se abren, retoman y avisan."""
 
+import logging
 import os
 import re
 import shlex
@@ -10,6 +11,8 @@ from pathlib import Path
 from orquesta import config
 from orquesta.config import GEMINI_SETTINGS, HOME, HOOKS, escribir_json, leer_json
 from orquesta.sistema import entorno_interactivo
+
+log = logging.getLogger(__name__)
 
 EVENTOS_CLAUDE = ["SessionStart", "UserPromptSubmit", "PostToolUse", "Notification", "Stop", "SessionEnd"]
 EVENTOS_GEMINI = ["SessionStart", "BeforeAgent", "AfterAgent", "Notification", "SessionEnd"]
@@ -103,7 +106,10 @@ def notify_codex_original():
 
         with open(hogar_codex() / "config.toml", "rb") as f:
             valor = tomllib.load(f).get("notify")
-    except Exception:
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as e:  # ValueError incluye un config.toml mal escrito
+        log.warning("no pude leer el config.toml de Codex: %s", e)
         return None
     return valor if isinstance(valor, list) and valor and all(isinstance(x, str) for x in valor) else None
 

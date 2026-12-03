@@ -1,5 +1,6 @@
 """La aplicación: la ventana principal, la sesión y los atajos."""
 
+import logging
 import os
 import re
 import shutil
@@ -43,6 +44,8 @@ from orquesta.ui.tema import (
     recolorear_etiquetas,
     vestir_boton,
 )
+
+log = logging.getLogger(__name__)
 
 
 class Orquesta(Gtk.Application):
@@ -860,8 +863,8 @@ class Orquesta(Gtk.Application):
         if self.panel_activo and self.panel_activo is not panel:
             try:
                 self.panel_activo.caja.get_style_context().remove_class("activo")
-            except Exception:
-                pass
+            except (AttributeError, TypeError):
+                log.debug("el panel activo anterior ya no existe", exc_info=True)
         self.panel_activo = panel
         panel.caja.get_style_context().add_class("activo")
 

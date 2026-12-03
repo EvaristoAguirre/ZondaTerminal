@@ -1,11 +1,14 @@
 """Temas Rústico y Brisa: CSS, botones con ícono y estilos propios de cada widget."""
 
+import logging
 import os
 import re
 
 from orquesta.colores import TEMA, tono, tono_css
 from orquesta.config import HOME
-from orquesta.ui.gtk import Gio, Gtk
+from orquesta.ui.gtk import Gio, GLib, Gtk
+
+log = logging.getLogger(__name__)
 
 # Lo que viaja al arrastrar una fila de la lista de proyectos (solo dentro de la app)
 OBJETIVO_ARRASTRE = Gtk.TargetEntry.new("ORQUESTA_FILA", Gtk.TargetFlags.SAME_APP, 0)
@@ -219,8 +222,8 @@ def fuente_monoespaciada():
     try:
         if Gio.SettingsSchemaSource.get_default().lookup("org.gnome.desktop.interface", True):
             return Gio.Settings.new("org.gnome.desktop.interface").get_string("monospace-font-name")
-    except Exception:
-        pass
+    except (GLib.Error, TypeError):
+        log.debug("no pude leer la fuente monoespaciada del escritorio", exc_info=True)
     return "Monospace 11"
 
 

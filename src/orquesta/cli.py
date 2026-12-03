@@ -6,6 +6,9 @@ from pathlib import Path
 
 def main(argv=None):
     argv = sys.argv if argv is None else argv
+    from orquesta import registro
+
+    registro.preparar()
     if argv[1:2] == ["--hook"]:
         from orquesta.hooks import modo_hook
 

@@ -54,3 +54,9 @@ def test_el_hook_no_carga_gtk():
     codigo = "import sys; sys.path.insert(0, 'src'); import orquesta.hooks; print('gi' in sys.modules)"
     salida = subprocess.run([sys.executable, "-c", codigo], cwd=REPO, capture_output=True, text=True).stdout.strip()
     assert salida == "False"
+
+
+def test_un_error_no_corta_al_agente_y_queda_registrado(tmp_path):
+    r, ev = hook(tmp_path, entrada='{"hook_event_name": "Stop"')        # JSON cortado
+    assert r.returncode == 0 and ev is None
+    assert "JSONDecodeError" in (tmp_path / "orquesta.log").read_text()
