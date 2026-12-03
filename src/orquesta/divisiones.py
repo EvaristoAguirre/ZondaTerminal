@@ -4,12 +4,13 @@
 # --- disposición de los paneles: un árbol de divisiones, como en Terminator ---
 # Una hoja es un Panel; una Division parte el espacio en dos: "h" = lado a lado, "v" = uno arriba del otro.
 
+
 class Division:
     def __init__(self, orientacion, a, b, ratio=0.5):
         self.orientacion = orientacion
         self.a, self.b = a, b
         self.ratio = ratio
-        self.lista = False   # ya se aplicó la posición guardada al widget
+        self.lista = False  # ya se aplicó la posición guardada al widget
 
 
 def hojas(nodo):

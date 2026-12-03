@@ -1,13 +1,13 @@
 """El detalle de un commit."""
+
 import os
 import re
 
-from orquesta.ui.gtk import GLib, Gdk, Gtk, Pango
 from orquesta.colores import COLORES_ESTADO, tono
-from orquesta.git import ErrorGit, NOMBRES_ESTADO, git, git_ok, parsear_cambios, salida_de
+from orquesta.git import NOMBRES_ESTADO, ErrorGit, git, git_ok, parsear_cambios, salida_de
+from orquesta.ui.gtk import Gdk, GLib, Gtk, Pango
 from orquesta.ui.iconos import imagen_archivo
 from orquesta.ui.tema import etiqueta_color, tematizar
-
 
 # ---------------------------------------------------------------------------
 # GitKraken, tandas 2 y 3: el detalle de un commit, lo que se puede hacer con commits y ramas,
@@ -15,6 +15,7 @@ from orquesta.ui.tema import etiqueta_color, tematizar
 # proyecto (App.correr). Si algo choca, eliges: cancelar (la carpeta queda como estaba) o resolverlo
 # en Cambios. Nada borra trabajo sin avisar qué se pierde.
 # ---------------------------------------------------------------------------
+
 
 def pintar_diff(buf, salida, max_lineas):
     """Escribe un diff en el buffer, con números de línea y colores (mismos tags que la vista de Cambios)."""
@@ -79,6 +80,7 @@ def pintar_diff(buf, salida, max_lineas):
 
 class VistaCommit:
     """El detalle de un commit, como en GitKraken: mensaje, autor, archivos y el diff de cada uno."""
+
     MAX_LINEAS = 5000
 
     def __init__(self, proyecto):
@@ -88,36 +90,54 @@ class VistaCommit:
         self.caja = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         barra = Gtk.Box(spacing=6)
         barra.get_style_context().add_class("barra-proyecto")
-        volver = Gtk.Button(label="Volver", image=Gtk.Image.new_from_icon_name("go-previous-symbolic", Gtk.IconSize.BUTTON),
-                            always_show_image=True, tooltip_text="Volver a las terminales")
+        volver = Gtk.Button(
+            label="Volver",
+            image=Gtk.Image.new_from_icon_name("go-previous-symbolic", Gtk.IconSize.BUTTON),
+            always_show_image=True,
+            tooltip_text="Volver a las terminales",
+        )
         volver.connect("clicked", lambda *_: self.p.mostrar_vista("terminales"))
         tematizar(volver, "go-previous-symbolic")
         self.lbl_titulo = Gtk.Label(xalign=0, ellipsize=Pango.EllipsizeMode.END)
         copiar = Gtk.Button.new_from_icon_name("edit-copy-symbolic", Gtk.IconSize.BUTTON)
         copiar.set_tooltip_text("Copiar el hash")
-        copiar.connect("clicked", lambda *_: self.info and Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).set_text(self.info["hash"], -1))
-        self.btn_acciones = Gtk.Button(label="Acciones", image=Gtk.Image.new_from_icon_name("view-more-symbolic", Gtk.IconSize.BUTTON),
-                                       always_show_image=True,
-                                       tooltip_text="Crear una rama acá, cherry-pick, revert, tag o reset")
-        self.btn_acciones.connect("clicked", lambda b: self.info and self.p.acciones.menu_commit(
-            self.info["hash"], widget=b, con_detalle=False))
+        copiar.connect(
+            "clicked", lambda *_: self.info and Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).set_text(self.info["hash"], -1)
+        )
+        self.btn_acciones = Gtk.Button(
+            label="Acciones",
+            image=Gtk.Image.new_from_icon_name("view-more-symbolic", Gtk.IconSize.BUTTON),
+            always_show_image=True,
+            tooltip_text="Crear una rama acá, cherry-pick, revert, tag o reset",
+        )
+        self.btn_acciones.connect(
+            "clicked", lambda b: self.info and self.p.acciones.menu_commit(self.info["hash"], widget=b, con_detalle=False)
+        )
         tematizar(self.btn_acciones, "view-more-symbolic")
         barra.pack_start(volver, False, False, 0)
         barra.pack_start(self.lbl_titulo, True, True, 6)
         barra.pack_end(self.btn_acciones, False, False, 0)
         barra.pack_end(copiar, False, False, 0)
-        self.lbl_info = Gtk.Label(xalign=0, yalign=0, wrap=True, selectable=True, margin_start=14, margin_end=14,
-                                  margin_top=10, margin_bottom=10)
+        self.lbl_info = Gtk.Label(
+            xalign=0, yalign=0, wrap=True, selectable=True, margin_start=14, margin_end=14, margin_top=10, margin_bottom=10
+        )
         info = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, max_content_height=220, propagate_natural_height=True)
         info.add(self.lbl_info)
 
         self.lista = Gtk.ListBox(selection_mode=Gtk.SelectionMode.BROWSE)
-        self.lista.connect("row-selected", lambda l, f: f and self._mostrar_archivo(f.archivo))
+        self.lista.connect("row-selected", lambda _lista, f: f and self._mostrar_archivo(f.archivo))
         lateral = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
         lateral.add(self.lista)
         self.lbl_archivo = Gtk.Label(xalign=0, ellipsize=Pango.EllipsizeMode.START, margin=6)
-        self.vista = Gtk.TextView(editable=False, cursor_visible=False, monospace=True, wrap_mode=Gtk.WrapMode.NONE,
-                                  left_margin=4, top_margin=4, bottom_margin=4)
+        self.vista = Gtk.TextView(
+            editable=False,
+            cursor_visible=False,
+            monospace=True,
+            wrap_mode=Gtk.WrapMode.NONE,
+            left_margin=4,
+            top_margin=4,
+            bottom_margin=4,
+        )
         buf = self.vista.get_buffer()
         etiqueta_color(buf, "gutter", foreground="#6c7086")
         etiqueta_color(buf, "mas", paragraph_background="#163521")
@@ -143,8 +163,14 @@ class VistaCommit:
         raiz = self.p.raiz_repo()
         # Un tag anotado (o una rama) se resuelve a su commit: si no, git show muestra primero los datos del tag
         ref = git_ok(raiz, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}") or ref
-        datos = git_ok(raiz, "show", "-s", "--format=%H%x1f%h%x1f%an%x1f%ae%x1f%ad%x1f%ar%x1f%P%x1f%D%x1f%s%x1f%b%x1fFIN",
-                       "--date=format:%d/%m/%Y %H:%M", ref)
+        datos = git_ok(
+            raiz,
+            "show",
+            "-s",
+            "--format=%H%x1f%h%x1f%an%x1f%ae%x1f%ad%x1f%ar%x1f%P%x1f%D%x1f%s%x1f%b%x1fFIN",
+            "--date=format:%d/%m/%Y %H:%M",
+            ref,
+        )
         partes = (datos or "").split("\x1f")
         if len(partes) < 11:
             self.info = None
@@ -166,8 +192,10 @@ class VistaCommit:
         texto = f"<big><b>{esc(asunto)}</b></big>"
         if cuerpo.strip():
             texto += f"\n\n{esc(cuerpo.strip())}"
-        texto += (f"\n\n<span foreground='{tono('#9894ab')}'>{esc(autor)} &lt;{esc(correo)}&gt;  ·  {esc(fecha)} ({esc(hace)})  ·  "
-                  f"<tt>{esc(h)}</tt></span>")
+        texto += (
+            f"\n\n<span foreground='{tono('#9894ab')}'>{esc(autor)} &lt;{esc(correo)}&gt;  ·  {esc(fecha)} ({esc(hace)})  ·  "
+            f"<tt>{esc(h)}</tt></span>"
+        )
         if len(self.info["padres"]) > 1:
             texto += f"\n<span foreground='{tono('#9894ab')}'>Merge de {' y '.join(p[:7] for p in self.info['padres'])}</span>"
         if chips:
@@ -189,7 +217,9 @@ class VistaCommit:
             caja = Gtk.Box(spacing=8)
             caja.get_style_context().add_class("archivo-diff")
             estado = Gtk.Label()
-            estado.set_markup(f"<tt><b><span foreground='{tono(COLORES_ESTADO.get(a['estado'], '#cdd6f4'))}'>{a['estado']}</span></b></tt>")
+            estado.set_markup(
+                f"<tt><b><span foreground='{tono(COLORES_ESTADO.get(a['estado'], '#cdd6f4'))}'>{a['estado']}</span></b></tt>"
+            )
             carpeta, nombre = os.path.split(a["ruta"])
             textos = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
             textos.pack_start(Gtk.Label(label=nombre, xalign=0, ellipsize=Pango.EllipsizeMode.END), False, False, 0)
@@ -198,8 +228,12 @@ class VistaCommit:
                 d.get_style_context().add_class("dir")
                 textos.pack_start(d, False, False, 0)
             cifras = Gtk.Label()
-            cifras.set_markup("<small>binario</small>" if a["mas"] == "-" else
-                              f"<small><span foreground='{tono('#a6e3a1')}'>+{a['mas']}</span> <span foreground='{tono('#f38ba8')}'>−{a['menos']}</span></small>")
+            cifras.set_markup(
+                "<small>binario</small>"
+                if a["mas"] == "-"
+                else f"<small><span foreground='{tono('#a6e3a1')}'>+{a['mas']}</span> "
+                f"<span foreground='{tono('#f38ba8')}'>−{a['menos']}</span></small>"
+            )
             caja.pack_start(estado, False, False, 0)
             img = imagen_archivo(nombre)
             if img:
@@ -219,8 +253,24 @@ class VistaCommit:
     def _mostrar_archivo(self, a):
         raiz = self.p.raiz_repo()
         rutas = [a["viejo"], a["ruta"]] if a["viejo"] else [a["ruta"]]
-        salida = salida_de(["git", "-C", raiz, "show", "--format=", "--no-color", "--no-ext-diff", "-M",
-                            "--diff-merges=first-parent", self.info["hash"], "--", *rutas])
+        salida = salida_de(
+            [
+                "git",
+                "-C",
+                raiz,
+                "show",
+                "--format=",
+                "--no-color",
+                "--no-ext-diff",
+                "-M",
+                "--diff-merges=first-parent",
+                self.info["hash"],
+                "--",
+                *rutas,
+            ]
+        )
         titulo = a["ruta"] if not a["viejo"] else f"{a['viejo']} → {a['ruta']}"
-        self.lbl_archivo.set_markup(f"<b>{GLib.markup_escape_text(titulo)}</b>  <small>{NOMBRES_ESTADO.get(a['estado'], '')}</small>")
+        self.lbl_archivo.set_markup(
+            f"<b>{GLib.markup_escape_text(titulo)}</b>  <small>{NOMBRES_ESTADO.get(a['estado'], '')}</small>"
+        )
         pintar_diff(self.vista.get_buffer(), salida, self.MAX_LINEAS)

@@ -34,6 +34,12 @@ ignore = [
     "B008",   # llamadas en valores por defecto: usado a propósito en algunos widgets
 ]
 
+[tool.ruff.lint.per-file-ignores]
+# CSS, HTML y JS dentro de textos: partir sus líneas no aporta nada
+"src/orquesta/ui/tema.py" = ["E501"]
+"src/orquesta/notas/markdown.py" = ["E501"]
+"tests/integracion/escenarios/notas.py" = ["E501"]
+
 [tool.ruff.lint.isort]
 known-first-party = ["orquesta"]
 

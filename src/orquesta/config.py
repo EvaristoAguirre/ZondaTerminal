@@ -1,10 +1,10 @@
 """Rutas de los datos de Orquesta, lectura y escritura de JSON y textos chicos."""
+
 import json
 import os
-import sys
 import re
+import sys
 from pathlib import Path
-
 
 HOME = Path.home()
 DIR = Path(os.environ.get("ORQUESTA_DIR") or HOME / ".config" / "orquesta")
@@ -22,8 +22,12 @@ AUTOSTART = Path(os.environ.get("XDG_CONFIG_HOME") or HOME / ".config") / "autos
 NOMBRE_VALIDO = re.compile(r"^[\w.-]+$")
 LINEAS_GUARDADAS = 3000
 PREPARACION = [  # si el proyecto tiene este archivo, se sugiere este comando para preparar cada tarea
-    ("pnpm-lock.yaml", "pnpm install"), ("yarn.lock", "yarn install"), ("bun.lock", "bun install"),
-    ("bun.lockb", "bun install"), ("package-lock.json", "npm install"), ("uv.lock", "uv sync"),
+    ("pnpm-lock.yaml", "pnpm install"),
+    ("yarn.lock", "yarn install"),
+    ("bun.lock", "bun install"),
+    ("bun.lockb", "bun install"),
+    ("package-lock.json", "npm install"),
+    ("uv.lock", "uv sync"),
     ("poetry.lock", "poetry install"),
     ("requirements.txt", "python3 -m venv .venv && .venv/bin/pip install -r requirements.txt"),
 ]

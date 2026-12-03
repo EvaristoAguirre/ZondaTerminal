@@ -1,4 +1,5 @@
 """El modo hook, como lo llaman de verdad los agentes: el lanzador con --hook, en otro proceso."""
+
 import json
 import subprocess
 import sys
@@ -9,16 +10,21 @@ PANEL = "0123456789ab"
 
 
 def hook(tmp_path, *args, entrada=""):
-    r = subprocess.run([sys.executable, str(REPO / "bin" / "orquesta"), "--hook", *args], input=entrada, text=True,
-                       capture_output=True, timeout=20,
-                       env={"ORQUESTA_DIR": str(tmp_path), "ORQUESTA_PANE": PANEL, "PATH": "/usr/bin:/bin"})
+    r = subprocess.run(
+        [sys.executable, str(REPO / "bin" / "orquesta"), "--hook", *args],
+        input=entrada,
+        text=True,
+        capture_output=True,
+        timeout=20,
+        env={"ORQUESTA_DIR": str(tmp_path), "ORQUESTA_PANE": PANEL, "PATH": "/usr/bin:/bin"},
+    )
     evento = tmp_path / "eventos" / f"{PANEL}.json"
     return r, (json.loads(evento.read_text()) if evento.exists() else None)
 
 
 def test_claude(tmp_path):
     r, ev = hook(tmp_path, entrada=json.dumps({"hook_event_name": "Stop", "session_id": "s-1", "transcript_path": "/t"}))
-    assert r.stdout == ""                            # lo que imprima un hook de Claude le llega a Claude
+    assert r.stdout == ""  # lo que imprima un hook de Claude le llega a Claude
     assert (ev["agente"], ev["evento"], ev["session_id"], ev["transcript"]) == ("claude", "Stop", "s-1", "/t")
 
 
@@ -34,8 +40,13 @@ def test_codex_por_argumento(tmp_path):
 
 
 def test_panel_invalido_no_escribe(tmp_path):
-    r = subprocess.run([sys.executable, str(REPO / "bin" / "orquesta"), "--hook"], input="{}", text=True,
-                       capture_output=True, env={"ORQUESTA_DIR": str(tmp_path), "ORQUESTA_PANE": "../../x"})
+    r = subprocess.run(
+        [sys.executable, str(REPO / "bin" / "orquesta"), "--hook"],
+        input="{}",
+        text=True,
+        capture_output=True,
+        env={"ORQUESTA_DIR": str(tmp_path), "ORQUESTA_PANE": "../../x"},
+    )
     assert r.returncode == 0 and not (tmp_path / "eventos").exists()
 
 

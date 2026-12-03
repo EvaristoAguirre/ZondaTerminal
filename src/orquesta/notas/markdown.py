@@ -1,11 +1,33 @@
 """Markdown a HTML como lo muestra Obsidian."""
+
 import os
 import re
 from pathlib import Path
 from urllib.parse import unquote, urlencode
 
 from orquesta.archivos import leer_texto
-from orquesta.notas.texto import ATRIBUTOS, CALLOUTS, EXT_AUDIO, EXT_IMAGEN, EXT_VIDEO, PERMITIDAS, RE_DELIM, RE_EMBEBIDO_SOLO, RE_HR, RE_ITEM, RE_TAG, RE_TITULO, RE_VALLA, _attr, _esc, _sangria, _slug, frontmatter, lineas_md, seccion
+from orquesta.notas.texto import (
+    ATRIBUTOS,
+    CALLOUTS,
+    EXT_AUDIO,
+    EXT_IMAGEN,
+    EXT_VIDEO,
+    PERMITIDAS,
+    RE_DELIM,
+    RE_EMBEBIDO_SOLO,
+    RE_HR,
+    RE_ITEM,
+    RE_TAG,
+    RE_TITULO,
+    RE_VALLA,
+    _attr,
+    _esc,
+    _sangria,
+    _slug,
+    frontmatter,
+    lineas_md,
+    seccion,
+)
 from orquesta.textos import URL
 
 
@@ -19,7 +41,7 @@ class Markdown:
         self.codigos = padre.codigos if padre else []
         self.slugs = {}
         self.usa_mermaid = self.usa_codigo = False
-        self.titulos = []   # (nivel, texto, id) de los títulos de la nota, para el esquema
+        self.titulos = []  # (nivel, texto, id) de los títulos de la nota, para el esquema
 
     # --- bloques ---
     def documento(self, texto):
@@ -42,7 +64,7 @@ class Markdown:
                 j, cuerpo = i + 1, []
                 while j < len(L) and not cierre.match(L[j][1]):
                     linea = L[j][1]
-                    cuerpo.append(linea[min(sangria, _sangria(linea)):])
+                    cuerpo.append(linea[min(sangria, _sangria(linea)) :])
                     j += 1
                 out.append(self._codigo(info.split()[0] if info else "", "\n".join(cuerpo)))
                 i = j + 1
@@ -62,7 +84,7 @@ class Markdown:
                     j = i + 1
                     while j < len(L) and "$$" not in L[j][1]:
                         j += 1
-                out.append('<div class="math">' + _esc("\n".join(x[1] for x in L[i:j + 1])) + "</div>")
+                out.append('<div class="math">' + _esc("\n".join(x[1] for x in L[i : j + 1])) + "</div>")
                 i = j + 1
                 continue
             m = RE_TITULO.match(s)
@@ -124,8 +146,9 @@ class Markdown:
 
     @staticmethod
     def _es_tabla(L, i):
-        return ("|" in L[i][1] and i + 1 < len(L) and "|" in L[i + 1][1] and "-" in L[i + 1][1]
-                and bool(RE_DELIM.match(L[i + 1][1])))
+        return (
+            "|" in L[i][1] and i + 1 < len(L) and "|" in L[i + 1][1] and "-" in L[i + 1][1] and bool(RE_DELIM.match(L[i + 1][1]))
+        )
 
     def _corta_parrafo(self, L, j):
         s = L[j][1]
@@ -152,17 +175,22 @@ class Markdown:
             self.tope.usa_mermaid = True
             return f'<pre class="mermaid">{_esc(codigo)}</pre>'
         if lenguaje == "dataview":
-            from orquesta.notas.dataview import Dataview   # acá: Dataview usa Markdown
+            from orquesta.notas.dataview import Dataview  # acá: Dataview usa Markdown
+
             return Dataview(self).html(codigo)
         if lenguaje in ("dataviewjs", "tasks", "query", "base", "bases"):
-            return (f'<div class="consulta"><div class="nota-consulta">Consulta de {_esc(lenguaje)}: el resultado se ve en '
-                    f'Obsidian</div><pre><code>{_esc(codigo)}</code></pre></div>')
+            return (
+                f'<div class="consulta"><div class="nota-consulta">Consulta de {_esc(lenguaje)}: el resultado se ve en '
+                f"Obsidian</div><pre><code>{_esc(codigo)}</code></pre></div>"
+            )
         self.tope.usa_codigo = True
         self.codigos.append(codigo)
         clase = f' class="language-{_attr(lenguaje)}"' if lenguaje else ""
         etiqueta = f'<span class="lang">{_esc(lenguaje)}</span>' if lenguaje else ""
-        return (f'<pre class="codigo">{etiqueta}<a class="copiar" href="orq:copiar?i={len(self.codigos) - 1}">copiar</a>'
-                f'<code{clase}>{_esc(codigo)}</code></pre>')
+        return (
+            f'<pre class="codigo">{etiqueta}<a class="copiar" href="orq:copiar?i={len(self.codigos) - 1}">copiar</a>'
+            f"<code{clase}>{_esc(codigo)}</code></pre>"
+        )
 
     def _cita(self, dentro):
         m = re.match(r"^ *\[!([\w-]+)\]([+-]?) *(.*)$", dentro[0][1])
@@ -172,13 +200,15 @@ class Markdown:
         icono, color = CALLOUTS.get(tipo, CALLOUTS["note"])
         titulo = self.inline(m.group(3).strip()) if m.group(3).strip() else _esc(tipo.capitalize())
         cuerpo = self.bloques(dentro[1:])
-        r, g, b = (int(color[k:k + 2], 16) for k in (1, 3, 5))
+        r, g, b = (int(color[k : k + 2], 16) for k in (1, 3, 5))
         estilo = f"--c:{color};--cf:rgba({r},{g},{b},.09)"
         cabeza = f'<span class="ico">{icono}</span>{titulo}'
         if m.group(2):
             abierto = " open" if m.group(2) == "+" else ""
-            return (f'<details class="callout" style="{estilo}"{abierto}><summary class="titulo">{cabeza}</summary>'
-                    f'<div class="cuerpo">{cuerpo}</div></details>')
+            return (
+                f'<details class="callout" style="{estilo}"{abierto}><summary class="titulo">{cabeza}</summary>'
+                f'<div class="cuerpo">{cuerpo}</div></details>'
+            )
         return f'<div class="callout" style="{estilo}"><div class="titulo">{cabeza}</div><div class="cuerpo">{cuerpo}</div></div>'
 
     def _tabla(self, L):
@@ -193,11 +223,18 @@ class Markdown:
         cabeza = celdas(L[0][1])
         alineado = []
         for d in celdas(L[1][1]):
-            alineado.append("center" if d.startswith(":") and d.endswith(":") else
-                            "right" if d.endswith(":") else "left" if d.startswith(":") else "")
+            alineado.append(
+                "center"
+                if d.startswith(":") and d.endswith(":")
+                else "right"
+                if d.endswith(":")
+                else "left"
+                if d.startswith(":")
+                else ""
+            )
 
         def fila(cs, et):
-            cs = (cs + [""] * len(cabeza))[:len(cabeza)]
+            cs = (cs + [""] * len(cabeza))[: len(cabeza)]
             out = []
             for k, c in enumerate(cs):
                 estilo = f' style="text-align:{alineado[k]}"' if k < len(alineado) and alineado[k] else ""
@@ -215,7 +252,7 @@ class Markdown:
             s = L[j][1]
             m = RE_ITEM.match(s)
             if m and _sangria(s) <= base + 1 and m.group(2)[0].isdigit() != ordenada:
-                break    # de viñetas a números (o al revés): empieza otra lista
+                break  # de viñetas a números (o al revés): empieza otra lista
             if not s.strip():
                 k = j + 1
                 while k < len(L) and not L[k][1].strip():
@@ -228,7 +265,7 @@ class Markdown:
                 j += 1
                 continue
             if L[j - 1][1].strip() and not self._corta_parrafo(L, j):
-                j += 1   # continuación "perezosa" del ítem anterior
+                j += 1  # continuación "perezosa" del ítem anterior
                 continue
             break
         return j
@@ -249,7 +286,7 @@ class Markdown:
         suelta = any(not s.strip() for it in items for _, s in it[2])
         partes = []
         for n, texto, resto, desplaz in items:
-            resto = [(k, s[min(desplaz, _sangria(s)):]) for k, s in resto]
+            resto = [(k, s[min(desplaz, _sangria(s)) :]) for k, s in resto]
             # El primer párrafo del ítem va en línea; lo demás (sublistas, código…) como bloques
             cabeza = [texto]
             while resto and resto[0][1].strip() and not RE_ITEM.match(resto[0][1]) and not self._corta_parrafo(resto, 0):
@@ -263,8 +300,7 @@ class Markdown:
                 clase = ' class="tarea hecha"' if hecha else ' class="tarea"'
                 href = "orq:tarea?" + urlencode({"r": self.rel, "l": n})
                 simbolo = "✓" if hecha else ("" if marca == " " else _esc(marca))
-                caja = (f'<a class="caja{" hecha" if hecha else ""}" href="{_attr(href)}" '
-                        f'title="Marcar / desmarcar">{simbolo}</a>')
+                caja = f'<a class="caja{" hecha" if hecha else ""}" href="{_attr(href)}" title="Marcar / desmarcar">{simbolo}</a>'
             interior = "<br>\n".join(self.inline(c) for c in cabeza)
             debajo = self.bloques(resto) if any(s.strip() for _, s in resto) else ""
             partes.append(f'<li{clase}>{caja}<span class="t">{interior}</span>{debajo}</li>')
@@ -285,8 +321,10 @@ class Markdown:
             if clave.lower() in ("tags", "tag"):
                 if isinstance(valor, str):
                     valores = [v for v in re.split(r"[,\s]+", valor) if v]
-                celdas = " ".join(f'<a class="tag" href="{_attr("orq:tag?" + urlencode({"t": v.lstrip("#")}))}">'
-                                  f'#{_esc(v.lstrip("#"))}</a>' for v in valores)
+                celdas = " ".join(
+                    f'<a class="tag" href="{_attr("orq:tag?" + urlencode({"t": v.lstrip("#")}))}">#{_esc(v.lstrip("#"))}</a>'
+                    for v in valores
+                )
             else:
                 celdas = " ".join(f'<span class="valor">{self.inline(str(v))}</span>' for v in valores)
             celdas = celdas or '<span class="nada">—</span>'
@@ -314,7 +352,7 @@ class Markdown:
             return guardar(html) if html else m.group(0)
 
         s = s.replace("\x00", "")
-        s = re.sub(r" \^[A-Za-z0-9-]+$", "", s)          # ^id de bloque: Obsidian no lo muestra
+        s = re.sub(r" \^[A-Za-z0-9-]+$", "", s)  # ^id de bloque: Obsidian no lo muestra
         s = re.sub(r"(`+)(?!`)(.+?)(?<!`)\1(?!`)", lambda m: guardar(f"<code>{_esc(m.group(2))}</code>"), s)
         s = re.sub(r"%%.*?%%", "", s)
         # Como Obsidian: <script>, <style> e <iframe> escritos en la nota no se muestran ni se ejecutan
@@ -322,8 +360,11 @@ class Markdown:
         s = re.sub(r"!\[\[([^\[\]]+)\]\]", lambda m: guardar(self._incrustar(m.group(1))), s)
         s = re.sub(r"\[\[([^\[\]]+)\]\]", lambda m: guardar(self._wikilink(m.group(1))), s)
         s = re.sub(r"\\([\\`*_{}\[\]()#+\-.!|~=<>$%^])", lambda m: guardar(_esc(m.group(1))), s)
-        s = re.sub(r"!\[([^\]]*)\]\(\s*<?([^()<>\s]+)>?(?:\s+\"[^\"]*\")?\s*\)",
-                   lambda m: guardar(self._imagen(m.group(2), m.group(1))), s)
+        s = re.sub(
+            r"!\[([^\]]*)\]\(\s*<?([^()<>\s]+)>?(?:\s+\"[^\"]*\")?\s*\)",
+            lambda m: guardar(self._imagen(m.group(2), m.group(1))),
+            s,
+        )
         s = re.sub(r"(?<!\])\[([^\[\]]+)\]\(\s*<?([^()<>\s]*(?:\([^()\s]*\)[^()<>\s]*)*)>?(?:\s+\"[^\"]*\")?\s*\)", enlace, s)
         s = re.sub(r"<(https?://[^>\s]+)>", lambda m: guardar(f'<a href="{_attr(m.group(1))}">{_esc(m.group(1))}</a>'), s)
         s = re.sub(URL, lambda m: guardar(f'<a href="{_attr(m.group(0))}">{_esc(m.group(0))}</a>'), s)
@@ -337,8 +378,7 @@ class Markdown:
         s = re.sub(r"(?<!\w)_(?=[^\s_])(.+?)(?<=[^\s_])_(?!\w)", r"<em>\1</em>", s)
         s = re.sub(r"~~(?=\S)(.+?)(?<=\S)~~", r"<del>\1</del>", s)
         s = re.sub(r"==(?=\S)(.+?)(?<=\S)==", r"<mark>\1</mark>", s)
-        s = RE_TAG.sub(lambda m: f'<a class="tag" href="{_attr("orq:tag?" + urlencode({"t": m.group(1)}))}">'
-                                 f'#{m.group(1)}</a>', s)
+        s = RE_TAG.sub(lambda m: f'<a class="tag" href="{_attr("orq:tag?" + urlencode({"t": m.group(1)}))}">#{m.group(1)}</a>', s)
         for _ in range(6):
             if "\x00" not in s:
                 break

@@ -22,7 +22,7 @@ def test_estados_marca_cambios_nuevos_e_ignorados(repo):
     repo.escribir("node_modules/paquete/index.js", "")
     estados, ignorados, carpetas = g.estados_git(repo.ruta)
     assert estados["a.txt"] == "M"
-    assert estados.get("src/nuevo.py", estados.get("src")) == "?"   # git agrupa la carpeta nueva
+    assert estados.get("src/nuevo.py", estados.get("src")) == "?"  # git agrupa la carpeta nueva
     assert "node_modules" in ignorados
     assert "src" in carpetas
 

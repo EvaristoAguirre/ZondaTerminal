@@ -1,4 +1,5 @@
 """Git desde la interfaz: detalle de commit, acciones, ramas, conflictos, guardar aparte y «Explícame»."""
+
 import os
 import subprocess
 import sys
@@ -50,11 +51,14 @@ def pasos(e):
         e.widgets(d, Gtk.Entry)[0].set_text("desde-b")
         e.widgets(d, Gtk.CheckButton)[0].set_active(False)
         d.response(Gtk.ResponseType.OK)
+
     e.manejadores.append(("Crear una rama", llenar_rama))
     acc.crear_rama(acc.info(sh("log", "--format=%h", "--grep", "archivo b", "-n", "1", "main")))
     e.esperar_git()
-    e.verificar(bool(sh("rev-parse", "--verify", "--quiet", "desde-b")) and sh("branch", "--show-current") == "main",
-                "rama desde un commit, sin cambiarse")
+    e.verificar(
+        bool(sh("rev-parse", "--verify", "--quiet", "desde-b")) and sh("branch", "--show-current") == "main",
+        "rama desde un commit, sin cambiarse",
+    )
     acc.cherry_pick(acc.info("solita"))
     e.esperar_git()
     e.verificar(sh("log", "-1", "--format=%s") == "feat: solita", "cherry-pick")
@@ -67,6 +71,7 @@ def pasos(e):
         entradas[0].set_text("v1.0")
         entradas[1].set_text("Primera versión")
         d.response(Gtk.ResponseType.OK)
+
     e.manejadores.append(("Poner un tag", llenar_tag))
     acc.poner_tag(acc.info("HEAD"))
     e.esperar_git()
@@ -77,18 +82,21 @@ def pasos(e):
     e.esperar_git()
     e.verificar(len(sh("log", "-1", "--format=%p").split()) == 2, "fusionar crea un commit de merge")
     antes = sh("rev-parse", "HEAD")
-    e.respuestas += [Gtk.ResponseType.OK, Gtk.ResponseType.CANCEL]          # ¿fusionar? sí — conflicto: cancelar
+    e.respuestas += [Gtk.ResponseType.OK, Gtk.ResponseType.CANCEL]  # ¿fusionar? sí — conflicto: cancelar
     acc.fusionar_rama("choque")
     e.esperar_git()
     e.verificar(sh("rev-parse", "HEAD") == antes and not os.path.exists(MERGE_HEAD), "«Cancelar» deja todo como estaba")
-    e.respuestas += [Gtk.ResponseType.OK, 1]                                 # … y ahora «Resolverlos»
+    e.respuestas += [Gtk.ResponseType.OK, 1]  # … y ahora «Resolverlos»
     acc.fusionar_rama("choque")
     e.esperar_git()
     e.esperar(lambda: p.revisor and p.revisor.aviso_conflicto.get_visible(), "aparece el aviso de conflicto")
     rv = p.revisor
     e.verificar(os.path.exists(MERGE_HEAD) and p.vistas.get_visible_child_name() == "cambios", "queda a medias y se abre Cambios")
-    e.verificar("Fusión a medias" in rv.lbl_conflicto.get_text() and not rv.btn_terminar.get_sensitive(),
-                "el aviso explica y no deja terminar todavía", rv.lbl_conflicto.get_text())
+    e.verificar(
+        "Fusión a medias" in rv.lbl_conflicto.get_text() and not rv.btn_terminar.get_sensitive(),
+        "el aviso explica y no deja terminar todavía",
+        rv.lbl_conflicto.get_text(),
+    )
     rv.lista.select_row(next(f for f in rv.lista.get_children() if f.archivo["ruta"] == "a.txt"))
     e.bombear(0.4)
     botones = [b.get_label() for b in e.widgets(rv.vista, Gtk.Button)]
@@ -100,8 +108,10 @@ def pasos(e):
     e.verificar(rv.btn_terminar.get_sensitive(), "ahora se puede terminar")
     rv._terminar()
     e.esperar_git()
-    e.verificar(not os.path.exists(MERGE_HEAD) and sh("log", "-1", "--format=%s").startswith("Merge branch 'choque'"),
-                "«Terminar la fusión» crea el commit")
+    e.verificar(
+        not os.path.exists(MERGE_HEAD) and sh("log", "-1", "--format=%s").startswith("Merge branch 'choque'"),
+        "«Terminar la fusión» crea el commit",
+    )
 
     e.seccion("Guardar aparte")
     p.mostrar_vista("terminales")
@@ -111,16 +121,21 @@ def pasos(e):
     def nombrar(d):
         e.widgets(d, Gtk.Entry)[0].set_text("a medias")
         d.response(Gtk.ResponseType.OK)
+
     e.manejadores.append(("Guardar aparte", nombrar))
     acc.guardar_aparte()
     e.esperar_git()
-    e.verificar("On main: a medias" in sh("stash", "list") and sh("status", "--porcelain") == "", "guarda y deja la carpeta limpia")
+    e.verificar(
+        "On main: a medias" in sh("stash", "list") and sh("status", "--porcelain") == "", "guarda y deja la carpeta limpia"
+    )
     ex.actualizar()
     e.esperar(lambda: ex.expansor_guardados.get_label() == "Guardados aparte (1)", "el explorador lo lista")
     acc.recuperar(g.guardados_git(REPO)[0], quitar=True)
     e.esperar_git()
-    e.verificar(leer("a.txt") == "sin commitear\n" and os.path.exists(os.path.join(REPO, "nuevo.txt")) and sh("stash", "list") == "",
-                "«Recuperar» lo devuelve y lo saca de la lista")
+    e.verificar(
+        leer("a.txt") == "sin commitear\n" and os.path.exists(os.path.join(REPO, "nuevo.txt")) and sh("stash", "list") == "",
+        "«Recuperar» lo devuelve y lo saca de la lista",
+    )
     sh("add", "-A")
     sh("commit", "-qm", "wip")
 
@@ -137,6 +152,7 @@ def pasos(e):
     def renombrar(d):
         e.widgets(d, Gtk.Entry)[0].set_text("vieja-2")
         d.response(Gtk.ResponseType.OK)
+
     e.manejadores.append(("Renombrar «vieja»", renombrar))
     acc.renombrar_rama("vieja")
     e.esperar_git()
@@ -151,8 +167,10 @@ def pasos(e):
     e.manejadores.append(("Llevar la rama", lambda d: d.response(Gtk.ResponseType.OK)))
     acc.reset(acc.info(destino))
     e.esperar_git()
-    e.verificar(sh("rev-parse", "--short", "HEAD") == destino and sh("status", "--porcelain") != "",
-                "reset (mixto): la rama vuelve atrás y los cambios quedan en la carpeta")
+    e.verificar(
+        sh("rev-parse", "--short", "HEAD") == destino and sh("status", "--porcelain") != "",
+        "reset (mixto): la rama vuelve atrás y los cambios quedan en la carpeta",
+    )
 
 
 sys.exit(Escenario().correr(pasos))

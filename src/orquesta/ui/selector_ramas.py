@@ -1,15 +1,16 @@
 """El botón «⎇ rama ▾» para ver y cambiar de rama."""
+
 import os
 
-from orquesta.ui.gtk import GLib, Gtk, Pango
 from orquesta.colores import tono
 from orquesta.git import git_ok
-
+from orquesta.ui.gtk import GLib, Gtk, Pango
 
 # ---------------------------------------------------------------------------
 # Selector de ramas: el botón "⎇ rama ▾" para ver en qué rama estás y cambiar
 # a otra (con buscador), traer una remota o crear una nueva.
 # ---------------------------------------------------------------------------
+
 
 class SelectorRamas:
     def __init__(self, proyecto, ancho=26):
@@ -34,8 +35,13 @@ class SelectorRamas:
         self.lista = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
         self.lista.set_filter_func(self._filtrar)
         self.lista.connect("row-activated", lambda _l, fila: self._elegir(fila))
-        desplazable = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, min_content_width=340,
-                                         min_content_height=120, max_content_height=380, propagate_natural_height=True)
+        desplazable = Gtk.ScrolledWindow(
+            hscrollbar_policy=Gtk.PolicyType.NEVER,
+            min_content_width=340,
+            min_content_height=120,
+            max_content_height=380,
+            propagate_natural_height=True,
+        )
         desplazable.add(self.lista)
         self.nueva = Gtk.Entry(placeholder_text="Nombre de la rama nueva (ej: fix/login)")
         self.nueva.connect("activate", lambda *_: self._crear())
@@ -74,20 +80,31 @@ class SelectorRamas:
         raiz = self.p.raiz_repo()
         actual = git_ok(raiz, "symbolic-ref", "--quiet", "--short", "HEAD")
         if self.p.padre:
-            self.aviso_tarea.set_markup(f"Esta tarea trabaja siempre en su rama <b>{GLib.markup_escape_text(actual or '')}</b>.\n"
-                                        "Para trabajar en otra rama, crea otra tarea.")
+            self.aviso_tarea.set_markup(
+                f"Esta tarea trabaja siempre en su rama <b>{GLib.markup_escape_text(actual or '')}</b>.\n"
+                "Para trabajar en otra rama, crea otra tarea."
+            )
             self.aviso_tarea.show()
             self.zona_ramas.hide()
             return
         self.aviso_tarea.hide()
         self.zona_ramas.show()
         formato = "--format=%(refname:short)\t%(committerdate:relative)"
-        locales = [l.split("\t") for l in (git_ok(raiz, "for-each-ref", "--sort=-committerdate", formato, "refs/heads") or "").splitlines()]
+        locales = [
+            linea.split("\t")
+            for linea in (git_ok(raiz, "for-each-ref", "--sort=-committerdate", formato, "refs/heads") or "").splitlines()
+        ]
         remotos = set((git_ok(raiz, "remote") or "").split())
-        nombres_locales = {l[0] for l in locales}
-        remotas = [l.split("\t") for l in (git_ok(raiz, "for-each-ref", "--sort=-committerdate", formato, "refs/remotes") or "").splitlines()]
-        remotas = [r for r in remotas if not r[0].endswith("/HEAD") and r[0] not in remotos
-                   and r[0].split("/", 1)[-1] not in nombres_locales]
+        nombres_locales = {linea[0] for linea in locales}
+        remotas = [
+            linea.split("\t")
+            for linea in (git_ok(raiz, "for-each-ref", "--sort=-committerdate", formato, "refs/remotes") or "").splitlines()
+        ]
+        remotas = [
+            r
+            for r in remotas
+            if not r[0].endswith("/HEAD") and r[0] not in remotos and r[0].split("/", 1)[-1] not in nombres_locales
+        ]
         # ramas que ya están abiertas en una tarea (git no deja tener la misma rama en dos carpetas)
         en_tareas = {t.rama: t.nombre for t in self.p.tareas}
         for nombre, *resto in locales:
@@ -158,10 +175,16 @@ class SelectorRamas:
             return
         raiz = self.p.raiz_repo()
         if git_ok(raiz, "check-ref-format", "--branch", nombre) is None:
-            self.lbl_nueva.set_markup(f"<small><span foreground='{tono('#ffa348')}'>«{GLib.markup_escape_text(nombre)}» no sirve como nombre de rama</span></small>")
+            self.lbl_nueva.set_markup(
+                f"<small><span foreground='{tono('#ffa348')}'>«{GLib.markup_escape_text(nombre)}» "
+                "no sirve como nombre de rama</span></small>"
+            )
             return
         if git_ok(raiz, "rev-parse", "--verify", "--quiet", f"refs/heads/{nombre}") is not None:
-            self.lbl_nueva.set_markup(f"<small><span foreground='{tono('#ffa348')}'>Ya existe la rama «{GLib.markup_escape_text(nombre)}»</span></small>")
+            self.lbl_nueva.set_markup(
+                f"<small><span foreground='{tono('#ffa348')}'>"
+                f"Ya existe la rama «{GLib.markup_escape_text(nombre)}»</span></small>"
+            )
             return
         self.pop.popdown()
         self.p.cambiar_rama(nombre, nueva=True)

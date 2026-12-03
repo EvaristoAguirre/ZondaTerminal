@@ -1,14 +1,15 @@
 """El explorador: archivos y git del proyecto elegido."""
+
 import os
 import shlex
 import threading
 from pathlib import Path
 
-from orquesta.ui.gtk import GLib, Gdk, Gio, Gtk, Pango
 from orquesta.agentes import nombre_agente
 from orquesta.colores import CARRILES, COLORES_GIT, tono
 from orquesta.git import estados_git, git_ok, guardados_git, salida_de
 from orquesta.textos import bonita, plural
+from orquesta.ui.gtk import Gdk, Gio, GLib, Gtk, Pango
 from orquesta.ui.iconos import icono_material
 from orquesta.ui.tema import etiqueta_color
 
@@ -23,11 +24,11 @@ class Explorador:
         self.visible = False
         self.ancho_guardado = 280
         self.pagina_guardada = None
-        self.estados = {}             # ruta relativa al repo → letra de git (M, A, D, R, ?, U)
+        self.estados = {}  # ruta relativa al repo → letra de git (M, A, D, R, ?, U)
         self.ignorados = set()
         self.carpetas_con_cambios = set()
-        self.expandidas = {}          # por proyecto: carpetas abiertas en el árbol
-        self.commits_por_linea = {}   # línea del historial → hash
+        self.expandidas = {}  # por proyecto: carpetas abiertas en el árbol
+        self.commits_por_linea = {}  # línea del historial → hash
         self._crear_widgets()
 
     def _crear_widgets(self):
@@ -46,8 +47,7 @@ class Explorador:
 
         # Archivos: icono, nombre (markup), ruta, es carpeta, ya cargada, estado git (markup), nombre plano
         self.modelo = Gtk.TreeStore(Gio.Icon, str, str, bool, bool, str, str)
-        self.arbol = Gtk.TreeView(model=self.modelo, headers_visible=False, enable_search=True, search_column=6,
-                                  tooltip_column=2)
+        self.arbol = Gtk.TreeView(model=self.modelo, headers_visible=False, enable_search=True, search_column=6, tooltip_column=2)
         columna = Gtk.TreeViewColumn()
         icono = Gtk.CellRendererPixbuf()
         texto = Gtk.CellRendererText(ellipsize=Pango.EllipsizeMode.END)
@@ -60,8 +60,13 @@ class Explorador:
         columna.add_attribute(estado, "markup", 5)
         self.arbol.append_column(columna)
         self.arbol.connect("test-expand-row", self._al_expandir)
-        self.arbol.connect("row-collapsed", lambda a, it, c: icono_material(self.modelo[it][6], True) and
-                           self.modelo.set_value(it, 0, icono_material(self.modelo[it][6], True)))
+        self.arbol.connect(
+            "row-collapsed",
+            lambda a, it, c: (
+                icono_material(self.modelo[it][6], True)
+                and self.modelo.set_value(it, 0, icono_material(self.modelo[it][6], True))
+            ),
+        )
         self.arbol.connect("row-activated", self._al_activar)
         self.arbol.connect("button-press-event", self._click_arbol)
         archivos = Gtk.ScrolledWindow()
@@ -73,15 +78,15 @@ class Explorador:
         self.lbl_rama = Gtk.Label(xalign=0, margin=8, wrap=True)
         self.lista_ramas = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
         self.lista_ramas.connect("row-activated", self._menu_rama)
-        ramas = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, max_content_height=220,
-                                   propagate_natural_height=True)
+        ramas = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, max_content_height=220, propagate_natural_height=True)
         ramas.add(self.lista_ramas)
         self.expansor_ramas = Gtk.Expander(label="Ramas", expanded=True, margin_start=6, margin_end=6)
         self.expansor_ramas.add(ramas)
         historial = Gtk.Label(xalign=0, margin_start=8, margin_top=8, margin_bottom=4)
         historial.set_markup("<b>Historial</b>  <small>(clic: ver el commit · clic derecho: más)</small>")
-        self.grafo = Gtk.TextView(editable=False, cursor_visible=False, monospace=True, wrap_mode=Gtk.WrapMode.NONE,
-                                  left_margin=6, top_margin=4)
+        self.grafo = Gtk.TextView(
+            editable=False, cursor_visible=False, monospace=True, wrap_mode=Gtk.WrapMode.NONE, left_margin=6, top_margin=4
+        )
         self.grafo.connect("button-press-event", self._click_grafo)
         buf = self.grafo.get_buffer()
         for i, c in enumerate(CARRILES):
@@ -97,9 +102,11 @@ class Explorador:
         git_caja.pack_start(self.lbl_rama, False, False, 0)
         self.fila_sync = Gtk.Box(spacing=4, margin_start=8, margin_end=8, margin_bottom=6)
         self.botones_sync = {}
-        for cual, texto, tip in (("pull", "↓ Pull", "Traer los cambios nuevos de la rama remota"),
-                                 ("push", "↑ Push", "Subir tus commits a la rama remota"),
-                                 ("fetch", "Fetch", "Consultar si hay cambios nuevos en el remoto")):
+        for cual, texto, tip in (
+            ("pull", "↓ Pull", "Traer los cambios nuevos de la rama remota"),
+            ("push", "↑ Push", "Subir tus commits a la rama remota"),
+            ("fetch", "Fetch", "Consultar si hay cambios nuevos en el remoto"),
+        ):
             b = Gtk.Button(label=texto, tooltip_text=tip)
             b.connect("clicked", lambda _b, c=cual: self._sincronizar(c))
             self.botones_sync[cual] = b
@@ -108,19 +115,24 @@ class Explorador:
         git_caja.pack_start(self.expansor_ramas, False, False, 0)
         # Guardados aparte (git stash)
         self.lista_guardados = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
-        self.lista_guardados.connect("row-activated", lambda _l, fila: fila.guardado and
-                                     self.p.acciones.menu_guardado(fila.guardado, fila))
-        guardar = Gtk.Button(label="Guardar aparte los cambios…", halign=Gtk.Align.START, margin_bottom=4,
-                             tooltip_text="Saca tus cambios sin commitear y los guarda en esta lista (git stash)")
+        self.lista_guardados.connect(
+            "row-activated", lambda _l, fila: fila.guardado and self.p.acciones.menu_guardado(fila.guardado, fila)
+        )
+        guardar = Gtk.Button(
+            label="Guardar aparte los cambios…",
+            halign=Gtk.Align.START,
+            margin_bottom=4,
+            tooltip_text="Saca tus cambios sin commitear y los guarda en esta lista (git stash)",
+        )
         guardar.connect("clicked", lambda *_: self.p and self.p.acciones.guardar_aparte())
         caja_guardados = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         caja_guardados.pack_start(guardar, False, False, 0)
-        lista = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, max_content_height=160,
-                                   propagate_natural_height=True)
+        lista = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, max_content_height=160, propagate_natural_height=True)
         lista.add(self.lista_guardados)
         caja_guardados.pack_start(lista, False, False, 0)
-        self.expansor_guardados = Gtk.Expander(label="Guardados aparte", expanded=True, margin_start=6, margin_end=6,
-                                               margin_top=4)
+        self.expansor_guardados = Gtk.Expander(
+            label="Guardados aparte", expanded=True, margin_start=6, margin_end=6, margin_top=4
+        )
         self.expansor_guardados.add(caja_guardados)
         git_caja.pack_start(self.expansor_guardados, False, False, 0)
         git_caja.pack_start(historial, False, False, 0)
@@ -204,7 +216,10 @@ class Explorador:
         letra = self.estados.get(rel)
         if letra:
             c = tono(COLORES_GIT.get(letra, "#e2c08d"))
-            return f"<span foreground='{c}'>{esc}</span>", f"<span foreground='{c}'><b>{'U' if letra == '?' else letra}</b></span>"
+            return (
+                f"<span foreground='{c}'>{esc}</span>",
+                f"<span foreground='{c}'><b>{'U' if letra == '?' else letra}</b></span>",
+            )
         if es_dir and rel in self.carpetas_con_cambios:
             return f"<span foreground='{tono('#e2c08d')}'>{esc}</span>", f"<span foreground='{tono('#e2c08d')}'>●</span>"
         return esc, ""
@@ -250,14 +265,17 @@ class Explorador:
                 return False
 
         entradas.sort(key=lambda e: (not es_carpeta(e), e.name.lower()))
-        for e in entradas[:self.MAX_ENTRADAS]:
+        for e in entradas[: self.MAX_ENTRADAS]:
             dir_ = es_carpeta(e)
             nombre, estado = self._marcas(e.path, e.name, dir_)
-            icono = icono_material(e.name, dir_) or (Gio.ThemedIcon.new("folder-symbolic") if dir_ else
-                                                     Gio.content_type_get_symbolic_icon(Gio.content_type_guess(e.name, None)[0]))
+            icono = icono_material(e.name, dir_) or (
+                Gio.ThemedIcon.new("folder-symbolic")
+                if dir_
+                else Gio.content_type_get_symbolic_icon(Gio.content_type_guess(e.name, None)[0])
+            )
             it = self.modelo.append(padre, [icono, nombre, e.path, dir_, False, estado, e.name])
             if dir_:
-                self.modelo.append(it, [None, "<i>…</i>", "", False, True, "", ""])   # para que tenga flechita
+                self.modelo.append(it, [None, "<i>…</i>", "", False, True, "", ""])  # para que tenga flechita
         if len(entradas) > self.MAX_ENTRADAS:
             self.modelo.append(padre, [None, f"<i>… y {len(entradas) - self.MAX_ENTRADAS} más</i>", "", False, True, "", ""])
 
@@ -323,15 +341,21 @@ class Explorador:
             return True
         rel = os.path.relpath(ruta, self.p.ruta)
         quien = nombre_agente((self.p.panel_agente() or self.p).agente)
-        opciones = [(f"Mencionar a {quien}   (@{rel})", lambda *_: self.mencionar(rel)),
-                    ("Pegar la ruta en la terminal", lambda *_: self.pegar_ruta(ruta)),
-                    ("Copiar la ruta", lambda *_: Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).set_text(ruta, -1))]
+        opciones = [
+            (f"Mencionar a {quien}   (@{rel})", lambda *_: self.mencionar(rel)),
+            ("Pegar la ruta en la terminal", lambda *_: self.pegar_ruta(ruta)),
+            ("Copiar la ruta", lambda *_: Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).set_text(ruta, -1)),
+        ]
         if es_dir:
-            opciones += [("Abrir una terminal aquí", lambda *_: self.p.agregar_panel("", "h", cwd=ruta)),
-                         ("Abrir la carpeta", lambda *_: Gtk.show_uri_on_window(self.app.win, Path(ruta).as_uri(), ev.time))]
+            opciones += [
+                ("Abrir una terminal aquí", lambda *_: self.p.agregar_panel("", "h", cwd=ruta)),
+                ("Abrir la carpeta", lambda *_: Gtk.show_uri_on_window(self.app.win, Path(ruta).as_uri(), ev.time)),
+            ]
         else:
-            opciones += [("Abrir", lambda *_: Gtk.show_uri_on_window(self.app.win, Path(ruta).as_uri(), ev.time)),
-                         ("Mostrar en su carpeta", lambda *_: Gtk.show_uri_on_window(self.app.win, Path(ruta).parent.as_uri(), ev.time))]
+            opciones += [
+                ("Abrir", lambda *_: Gtk.show_uri_on_window(self.app.win, Path(ruta).as_uri(), ev.time)),
+                ("Mostrar en su carpeta", lambda *_: Gtk.show_uri_on_window(self.app.win, Path(ruta).parent.as_uri(), ev.time)),
+            ]
         menu = Gtk.Menu()
         for texto, fn in opciones:
             item = Gtk.MenuItem(label=texto)
@@ -348,8 +372,10 @@ class Explorador:
         p = self.p
         panel = p.panel_agente()
         if not panel:
-            return self.app.aviso("No hay ningún agente corriendo en este proyecto",
-                                  f"Abre uno con el botón {nombre_agente(p.agente)} y vuelve a intentar.")
+            return self.app.aviso(
+                "No hay ningún agente corriendo en este proyecto",
+                f"Abre uno con el botón {nombre_agente(p.agente)} y vuelve a intentar.",
+            )
         p.mostrar_vista("terminales")
         panel.term.paste_text(f"@{rel} ")
         GLib.idle_add(panel.enfocar)
@@ -399,14 +425,36 @@ class Explorador:
             "sync": git_ok(raiz, "rev-list", "--left-right", "--count", "@{upstream}...HEAD"),
             "cambios": len((salida_de(["git", "-C", raiz, "status", "--porcelain"]) or "").splitlines()),
             "remotos": set((git_ok(raiz, "remote") or "").split()),
-            "locales": [l.split("\t") for l in (git_ok(raiz, "for-each-ref", "--sort=-committerdate", f"--format={formato}",
-                                                         "refs/heads") or "").splitlines()],
-            "remotas": [l.split("\t") for l in (git_ok(raiz, "for-each-ref", "--sort=-committerdate", f"--format={formato}",
-                                                         "refs/remotes") or "").splitlines()],
+            "locales": [
+                linea.split("\t")
+                for linea in (
+                    git_ok(raiz, "for-each-ref", "--sort=-committerdate", f"--format={formato}", "refs/heads") or ""
+                ).splitlines()
+            ],
+            "remotas": [
+                linea.split("\t")
+                for linea in (
+                    git_ok(raiz, "for-each-ref", "--sort=-committerdate", f"--format={formato}", "refs/remotes") or ""
+                ).splitlines()
+            ],
             "guardados": guardados_git(raiz),
             # sin refs/stash: lo guardado aparte tiene su lista; en el grafo solo agregaba commits internos de git
-            "grafo": salida_de(["git", "-C", raiz, "log", "--graph", "--exclude=refs/stash", "--all", "--date-order", "-n", str(self.COMMITS),
-                                "--color=never", "--format=%x1f%h%x1f%D%x1f%s%x1f%ar"]),
+            "grafo": salida_de(
+                [
+                    "git",
+                    "-C",
+                    raiz,
+                    "log",
+                    "--graph",
+                    "--exclude=refs/stash",
+                    "--all",
+                    "--date-order",
+                    "-n",
+                    str(self.COMMITS),
+                    "--color=never",
+                    "--format=%x1f%h%x1f%D%x1f%s%x1f%ar",
+                ]
+            ),
         }
 
     def _pintar_git(self, d):
@@ -420,8 +468,9 @@ class Explorador:
         e = d["e"]
         self.botones_sync["pull"].set_label(f"↓ Pull {e['atras']}" if e.get("atras") else "↓ Pull")
         self.botones_sync["pull"].set_sensitive(bool(e.get("upstream")))
-        self.botones_sync["push"].set_label(("↑ Push " + str(e["adelante"]) if e.get("adelante") else "↑ Push")
-                                            if e.get("upstream") else "↑ Publicar")
+        self.botones_sync["push"].set_label(
+            ("↑ Push " + str(e["adelante"]) if e.get("adelante") else "↑ Push") if e.get("upstream") else "↑ Publicar"
+        )
         self.botones_sync["push"].set_sensitive(bool(e.get("remotos")) and bool(e.get("rama")))
         self.botones_sync["fetch"].set_sensitive(bool(e.get("remotos")))
         actual = d["actual"]
@@ -474,8 +523,9 @@ class Explorador:
             partes = linea.split("\x1f")
             for i, ch in enumerate(partes[0]):
                 if ch in "*|/\\_":
-                    buf.insert_with_tags_by_name(buf.get_end_iter(), {"*": "●", "|": "│"}.get(ch, ch),
-                                                 f"carril{(i // 2) % len(CARRILES)}")
+                    buf.insert_with_tags_by_name(
+                        buf.get_end_iter(), {"*": "●", "|": "│"}.get(ch, ch), f"carril{(i // 2) % len(CARRILES)}"
+                    )
                 else:
                     buf.insert(buf.get_end_iter(), ch)
             if len(partes) >= 5:
@@ -562,7 +612,7 @@ class Explorador:
         self.menu = menu
 
     def _cambiar_rama(self, rama, remota):
-        self.p.cambiar_rama(rama, remota=remota)   # misma lógica que el selector de ramas
+        self.p.cambiar_rama(rama, remota=remota)  # misma lógica que el selector de ramas
 
     def _click_grafo(self, vista, ev):
         """Clic en un commit: su detalle. Clic derecho: rama acá, cherry-pick, revert, tag, reset…"""

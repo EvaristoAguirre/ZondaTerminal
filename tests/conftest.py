@@ -3,6 +3,7 @@
 Antes de importar nada de Orquesta, la carpeta de datos apunta a una temporal: ninguna prueba puede tocar tu
 ~/.config/orquesta real.
 """
+
 import os
 import shutil
 import subprocess

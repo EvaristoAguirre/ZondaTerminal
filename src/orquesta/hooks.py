@@ -1,4 +1,5 @@
 """Modo hook: lo ejecutan los agentes en cada evento. No carga GTK, para ser rápido."""
+
 import json
 import os
 import re
@@ -8,7 +9,6 @@ import time
 
 from orquesta.config import EVENTOS
 
-
 # ---------------------------------------------------------------------------
 # Modo hook: lo ejecuta el agente en cada evento. Rápido y sin imprimir nada
 # (lo que imprime un hook de SessionStart/UserPromptSubmit le llega a Claude).
@@ -16,6 +16,7 @@ from orquesta.config import EVENTOS
 #   orquesta --hook gemini     Gemini CLI (hooks, JSON por stdin; espera JSON en la salida)
 #   orquesta --hook codex JSON Codex (notify: el JSON llega como último argumento)
 # ---------------------------------------------------------------------------
+
 
 def modo_hook():
     agente = sys.argv[2] if len(sys.argv) > 2 else "claude"
@@ -27,19 +28,33 @@ def modo_hook():
             crudo = sys.argv[3] if len(sys.argv) > 3 else "{}"
             datos = json.loads(crudo)
             reenviar = os.environ.get("ORQUESTA_NOTIFY_CODEX")
-            if reenviar:   # el notify que ya tenías en ~/.codex/config.toml sigue funcionando
+            if reenviar:  # el notify que ya tenías en ~/.codex/config.toml sigue funcionando
                 try:
-                    subprocess.Popen(json.loads(reenviar) + [crudo], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                     stderr=subprocess.DEVNULL, start_new_session=True)
+                    subprocess.Popen(
+                        json.loads(reenviar) + [crudo],
+                        stdin=subprocess.DEVNULL,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        start_new_session=True,
+                    )
                 except (OSError, ValueError, TypeError):
                     pass
-            info = {"evento": datos.get("type"), "session_id": datos.get("thread-id"), "transcript": None,
-                    "mensaje": None, "tipo": None}
+            info = {
+                "evento": datos.get("type"),
+                "session_id": datos.get("thread-id"),
+                "transcript": None,
+                "mensaje": None,
+                "tipo": None,
+            }
         else:
             datos = json.load(sys.stdin)
-            info = {"evento": datos.get("hook_event_name"), "session_id": datos.get("session_id"),
-                    "transcript": datos.get("transcript_path"), "mensaje": datos.get("message"),
-                    "tipo": datos.get("notification_type")}
+            info = {
+                "evento": datos.get("hook_event_name"),
+                "session_id": datos.get("session_id"),
+                "transcript": datos.get("transcript_path"),
+                "mensaje": datos.get("message"),
+                "tipo": datos.get("notification_type"),
+            }
         info.update(agente=agente, t=time.time())
         EVENTOS.mkdir(parents=True, exist_ok=True)
         tmp = EVENTOS / f".{panel}.tmp"
@@ -49,4 +64,4 @@ def modo_hook():
         pass
     finally:
         if agente == "gemini":
-            print("{}")   # Gemini lee la salida de sus hooks como JSON
+            print("{}")  # Gemini lee la salida de sus hooks como JSON

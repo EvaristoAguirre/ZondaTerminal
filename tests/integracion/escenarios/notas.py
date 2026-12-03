@@ -1,4 +1,5 @@
 """El Vault: leer con Dataview, tildar tareas, renombrar con enlaces, buscar y editar con guardado automático."""
+
 import json
 import os
 import sys
@@ -24,8 +25,9 @@ def pasos(e):
 
     def js(codigo):
         r = {}
-        n.web.evaluate_javascript(codigo, -1, None, None, None,
-                                  lambda w, res, *_: r.__setitem__("v", w.evaluate_javascript_finish(res).to_string()))
+        n.web.evaluate_javascript(
+            codigo, -1, None, None, None, lambda w, res, *_: r.__setitem__("v", w.evaluate_javascript_finish(res).to_string())
+        )
         e.esperar(lambda: "v" in r, "responde la página", 8)
         return r.get("v")
 
@@ -37,6 +39,7 @@ def pasos(e):
         def listo():
             visto["h1"] = js("document.querySelector('h1') ? document.querySelector('h1').textContent.trim() : ''")
             return visto["h1"] == titulo
+
         if not e.esperar(listo, f"se ve «{titulo}»"):
             print("     el título que se ve es:", repr(visto.get("h1")), flush=True)
 
@@ -68,8 +71,10 @@ def pasos(e):
 
     e.seccion("Buscar en todo el vault")
     n.buscar.set_text("timeout")
-    e.esperar(lambda: any((getattr(f, "rel", None) or "").endswith("TD-002.md") for f in n.resultados.get_children()),
-              "encuentra la nota por su contenido")
+    e.esperar(
+        lambda: any((getattr(f, "rel", None) or "").endswith("TD-002.md") for f in n.resultados.get_children()),
+        "encuentra la nota por su contenido",
+    )
     n.buscar.set_text("")
 
     e.seccion("Editar y guardar solo")

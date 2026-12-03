@@ -1,23 +1,41 @@
 """Íconos de archivos: el Material Icon Theme de VS Code si está instalado."""
+
 import json
 import os
 import re
 import threading
 
-from orquesta.ui.gtk import GLib, Gdk, GdkPixbuf, Gtk
 from orquesta.colores import MODO
 from orquesta.config import HOME
 from orquesta.notas.texto import EXT_IMAGEN
-
+from orquesta.ui.gtk import Gdk, GdkPixbuf, GLib, Gtk
 
 # --- Íconos de archivos: el "Material Icon Theme" de VS Code si lo tienes instalado (se usa desde ahí; si no
 # está, quedan los íconos del sistema). Resuelve como VS Code: nombre exacto, extensión (la más larga primero),
 # lenguaje, y carpetas por nombre (abierta / cerrada). En modo claro usa sus variantes claras. ---
 _MATERIAL = {}
-EXT_LENGUAJE = {"py": "python", "pyw": "python", "js": "javascript", "mjs": "javascript", "cjs": "javascript",
-                "ts": "typescript", "jsx": "javascriptreact", "tsx": "typescriptreact", "sh": "shellscript",
-                "bash": "shellscript", "zsh": "shellscript", "yml": "yaml", "yaml": "yaml", "md": "markdown",
-                "txt": "plaintext", "ini": "ini", "cfg": "ini", "conf": "ini", "xml": "xml", "sql": "sql"}
+EXT_LENGUAJE = {
+    "py": "python",
+    "pyw": "python",
+    "js": "javascript",
+    "mjs": "javascript",
+    "cjs": "javascript",
+    "ts": "typescript",
+    "jsx": "javascriptreact",
+    "tsx": "typescriptreact",
+    "sh": "shellscript",
+    "bash": "shellscript",
+    "zsh": "shellscript",
+    "yml": "yaml",
+    "yaml": "yaml",
+    "md": "markdown",
+    "txt": "plaintext",
+    "ini": "ini",
+    "cfg": "ini",
+    "conf": "ini",
+    "xml": "xml",
+    "sql": "sql",
+}
 
 
 _MATERIAL_LOCK = threading.Lock()
@@ -33,8 +51,12 @@ def _cargar_material():
     if "datos" not in _MATERIAL:
         _MATERIAL.update(datos=None, dir=None, iconos={})
         candidatos = []
-        for base in (HOME / ".vscode/extensions", HOME / ".vscode-oss/extensions", HOME / ".cursor/extensions",
-                     HOME / ".windsurf/extensions"):
+        for base in (
+            HOME / ".vscode/extensions",
+            HOME / ".vscode-oss/extensions",
+            HOME / ".cursor/extensions",
+            HOME / ".windsurf/extensions",
+        ):
             for d in base.glob("pkief.material-icon-theme-*/dist/material-icons.json"):
                 version = re.findall(r"\d+", d.parent.parent.name.rsplit("-", 1)[-1])
                 candidatos.append((tuple(int(x) for x in version), str(d)))
@@ -60,12 +82,11 @@ def icono_material(nombre, carpeta=False, abierta=False):
 
     n = nombre.lower()
     if carpeta:
-        ident = buscar("folderNamesExpanded" if abierta else "folderNames", n) or \
-            d.get("folderExpanded" if abierta else "folder")
+        ident = buscar("folderNamesExpanded" if abierta else "folderNames", n) or d.get("folderExpanded" if abierta else "folder")
     else:
         ident = buscar("fileNames", n)
         partes = n.split(".")
-        for i in range(1, len(partes)):          # "a.test.ts": primero "test.ts", después "ts"
+        for i in range(1, len(partes)):  # "a.test.ts": primero "test.ts", después "ts"
             if ident:
                 break
             ident = buscar("fileExtensions", ".".join(partes[i:]))
@@ -95,21 +116,95 @@ def escala_pantalla():
 def precargar_iconos():
     """Al arrancar, en un hilo: lee el tema y deja listos los íconos más comunes. Pasar cada SVG a imagen tarda
     unos 3 ms la primera vez; así no se espera eso al elegir un proyecto o abrir una carpeta."""
-    _MATERIAL["escala"] = escala_pantalla()    # esto toca la pantalla: en el hilo principal
+    _MATERIAL["escala"] = escala_pantalla()  # esto toca la pantalla: en el hilo principal
 
     def trabajo():
         if not material():
             return
-        for nombre in (".gitignore", ".env", "dockerfile", "docker-compose.yml", "package.json", "package-lock.json",
-                       "pnpm-lock.yaml", "readme.md", "claude.md", "license", "makefile", "requirements.txt",
-                       "pyproject.toml", "tsconfig.json", "x.py", "x.js", "x.ts", "x.tsx", "x.jsx", "x.json", "x.md",
-                       "x.yml", "x.yaml", "x.toml", "x.txt", "x.lock", "x.sh", "x.html", "x.css", "x.scss", "x.sql",
-                       "x.php", "x.ini", "x.xml", "x.svg", "x.png", "x.jpg", "x.pdf", "x.log", "x.pyc", "x.vue", "x.go"):
+        for nombre in (
+            ".gitignore",
+            ".env",
+            "dockerfile",
+            "docker-compose.yml",
+            "package.json",
+            "package-lock.json",
+            "pnpm-lock.yaml",
+            "readme.md",
+            "claude.md",
+            "license",
+            "makefile",
+            "requirements.txt",
+            "pyproject.toml",
+            "tsconfig.json",
+            "x.py",
+            "x.js",
+            "x.ts",
+            "x.tsx",
+            "x.jsx",
+            "x.json",
+            "x.md",
+            "x.yml",
+            "x.yaml",
+            "x.toml",
+            "x.txt",
+            "x.lock",
+            "x.sh",
+            "x.html",
+            "x.css",
+            "x.scss",
+            "x.sql",
+            "x.php",
+            "x.ini",
+            "x.xml",
+            "x.svg",
+            "x.png",
+            "x.jpg",
+            "x.pdf",
+            "x.log",
+            "x.pyc",
+            "x.vue",
+            "x.go",
+        ):
             icono_material(nombre)
-        for carpeta in ("x", "src", "tests", "test", "docs", "scripts", "node_modules", ".git", ".github", ".vscode",
-                        ".venv", "venv", "__pycache__", "dist", "build", "public", "assets", "components", "config",
-                        "core", "api", "app", "lib", "utils", ".claude", "templates", "migrations", "routes",
-                        "services", "models", "views", "static", "images", ".next", "styles", "hooks", "pages"):
+        for carpeta in (
+            "x",
+            "src",
+            "tests",
+            "test",
+            "docs",
+            "scripts",
+            "node_modules",
+            ".git",
+            ".github",
+            ".vscode",
+            ".venv",
+            "venv",
+            "__pycache__",
+            "dist",
+            "build",
+            "public",
+            "assets",
+            "components",
+            "config",
+            "core",
+            "api",
+            "app",
+            "lib",
+            "utils",
+            ".claude",
+            "templates",
+            "migrations",
+            "routes",
+            "services",
+            "models",
+            "views",
+            "static",
+            "images",
+            ".next",
+            "styles",
+            "hooks",
+            "pages",
+        ):
             icono_material(carpeta, True)
             icono_material(carpeta, True, True)
 

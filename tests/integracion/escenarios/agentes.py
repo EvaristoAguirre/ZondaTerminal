@@ -1,4 +1,5 @@
 """Agentes: el de cada proyecto, Gemini (falso) con hooks y título, retomar, mensaje de commit, Claude y «no instalado»."""
+
 import json
 import os
 import sys
@@ -7,7 +8,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from apoyo import Escenario  # noqa: E402
 
 from orquesta import config  # noqa: E402
-from orquesta.ui import panel as modulo_panel, proyecto as modulo_proyecto  # noqa: E402
+from orquesta.ui import panel as modulo_panel  # noqa: E402
+from orquesta.ui import proyecto as modulo_proyecto
 from orquesta.ui.gtk import Gtk, Vte  # noqa: E402
 
 REPO = sys.argv[1]
@@ -49,7 +51,9 @@ def pasos(e):
     e.bombear(0.2)
     items = [i.get_label() for i in p.menu_agente.get_children() if isinstance(i, Gtk.MenuItem) and i.get_label()]
     p.menu_agente.popdown()
-    e.verificar({"Claude Code", "Codex CLI", "Gemini CLI"} <= {x.split("   ")[0] for x in items}, "el menú ofrece los tres", items)
+    e.verificar(
+        {"Claude Code", "Codex CLI", "Gemini CLI"} <= {x.split("   ")[0] for x in items}, "el menú ofrece los tres", items
+    )
     p.elegir_agente("gemini")
     e.bombear(0.2)
     guardado = config.leer_json(config.PROYECTOS, {})["proyectos"][0].get("agente")
@@ -83,8 +87,11 @@ def pasos(e):
     e.verificar(rv.btn_claude.get_label() == "✨ Mensaje con Gemini", "el botón dice el agente del proyecto")
     rv.generar_mensaje()
     e.esperar(lambda: rv._texto_mensaje(), "Gemini escribe el mensaje")
-    e.verificar(rv._texto_mensaje() == "feat: mensaje de gemini falso", "el mensaje es solo lo que imprimió (sin avisos)",
-                rv._texto_mensaje())
+    e.verificar(
+        rv._texto_mensaje() == "feat: mensaje de gemini falso",
+        "el mensaje es solo lo que imprimió (sin avisos)",
+        rv._texto_mensaje(),
+    )
     p.elegir_agente("claude")
     rv.mensaje.get_buffer().set_text("")
     rv.generar_mensaje()
@@ -105,7 +112,7 @@ def pasos(e):
     e.seccion("Un agente que no está instalado")
     original = modulo_proyecto.ruta_agente
     modulo_proyecto.ruta_agente = lambda clave, refrescar=False: None if clave == "codex" else original(clave, refrescar)
-    e.respuestas.append(1)                                  # «Escribirlo en una terminal»
+    e.respuestas.append(1)  # «Escribirlo en una terminal»
     n = len(e.dialogos)
     antes = len(p.paneles)
     resultado = p.agregar_panel("codex", "h")

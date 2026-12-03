@@ -1,11 +1,22 @@
 """El vault: lectura de las notas (en un hilo) y el índice de enlaces."""
+
 import os
 import re
 from urllib.parse import unquote
 
 from orquesta.archivos import leer_texto
 from orquesta.config import leer_json
-from orquesta.notas.texto import RE_CERCADO, RE_CODIGO_LINEA, RE_MDLINK, RE_TAG, RE_TAREA, RE_VALLA, RE_WIKI, frontmatter, lineas_md
+from orquesta.notas.texto import (
+    RE_CERCADO,
+    RE_CODIGO_LINEA,
+    RE_MDLINK,
+    RE_TAG,
+    RE_TAREA,
+    RE_VALLA,
+    RE_WIKI,
+    frontmatter,
+    lineas_md,
+)
 
 
 class Indice:
@@ -74,6 +85,7 @@ class Indice:
 
 class Boveda:
     """Un vault de Obsidian: una carpeta con notas .md (las carpetas que empiezan con punto no cuentan)."""
+
     SALTEAR = {"node_modules", "__pycache__"}
 
     def __init__(self, raiz):
@@ -155,5 +167,11 @@ class Boveda:
                 m = RE_TAREA.match(linea)
                 if m:
                     tareas.append((n, m.group(1), (m.group(2) or "").strip()))
-        return {"mtime": mtime, "enlaces": enlaces, "tags": tags, "alias": [str(a) for a in alias if a],
-                "props": originales, "tareas": tareas}
+        return {
+            "mtime": mtime,
+            "enlaces": enlaces,
+            "tags": tags,
+            "alias": [str(a) for a in alias if a],
+            "props": originales,
+            "tareas": tareas,
+        }

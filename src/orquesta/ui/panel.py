@@ -1,4 +1,5 @@
 """Un panel: una terminal (o un agente) dentro de un proyecto."""
+
 import json
 import os
 import re
@@ -9,15 +10,22 @@ import time
 import uuid
 from pathlib import Path
 
-from orquesta.ui.gtk import GLib, Gdk, Gio, Gtk, Pango, Vte
-from orquesta.agentes import AGENTES, agente_de, conversacion_codex, estado_por_titulo, nombre_agente, notify_codex_original, tipo_de
-from orquesta.colores import colores_terminal
 from orquesta import config
+from orquesta.agentes import (
+    AGENTES,
+    agente_de,
+    conversacion_codex,
+    estado_por_titulo,
+    nombre_agente,
+    notify_codex_original,
+    tipo_de,
+)
+from orquesta.colores import colores_terminal
 from orquesta.config import DIR, EVENTOS, GEMINI_SETTINGS, HOME, HOOKS, LINEAS_GUARDADAS, SCROLL, leer_json
 from orquesta.sistema import SHELL, procesos_de_sesion
 from orquesta.textos import URL, bonita, plural
+from orquesta.ui.gtk import Gdk, Gio, GLib, Gtk, Pango, Vte
 from orquesta.ui.tema import pintar
-
 
 PCRE2_MULTILINE = 0x00000400
 PCRE2_CASELESS = 0x00000008
@@ -26,6 +34,7 @@ PCRE2_CASELESS = 0x00000008
 # ---------------------------------------------------------------------------
 # Un panel = una terminal dentro de un proyecto o tarea
 # ---------------------------------------------------------------------------
+
 
 class Panel:
     def __init__(self, proyecto, datos):
@@ -86,12 +95,18 @@ class Panel:
         menu.show_all()
         self.items_agente = [i for i in menu.get_children() if (i.get_label() or "").startswith("Agente ")]
         self.nombrar_agente()
-        mas = Gtk.MenuButton(popup=menu, relief=Gtk.ReliefStyle.NONE, tooltip_text="Dividir, maximizar, cerrar",
-                             image=Gtk.Image.new_from_icon_name("view-more-symbolic", Gtk.IconSize.MENU))
+        mas = Gtk.MenuButton(
+            popup=menu,
+            relief=Gtk.ReliefStyle.NONE,
+            tooltip_text="Dividir, maximizar, cerrar",
+            image=Gtk.Image.new_from_icon_name("view-more-symbolic", Gtk.IconSize.MENU),
+        )
         self.lupa = Gtk.Button.new_from_icon_name("edit-find-symbolic", Gtk.IconSize.MENU)
         self.lupa.set_relief(Gtk.ReliefStyle.NONE)
         self.lupa.set_tooltip_text("Buscar en esta terminal (Ctrl+Shift+F)")
-        self.lupa.connect("clicked", lambda *_: self.cerrar_busqueda() if self.buscador.get_reveal_child() else self.abrir_busqueda())
+        self.lupa.connect(
+            "clicked", lambda *_: self.cerrar_busqueda() if self.buscador.get_reveal_child() else self.abrir_busqueda()
+        )
         cabecera.pack_start(zona_titulo, True, True, 0)
         cabecera.pack_end(cerrar, False, False, 0)
         cabecera.pack_end(mas, False, False, 0)
@@ -117,15 +132,18 @@ class Panel:
         t.connect("key-press-event", self._tecla)
         t.connect("button-press-event", self._click)
         if hasattr(Vte, "TERMPROP_XTERM_TITLE"):
-            t.connect("termprop-changed", lambda term, nombre: nombre == Vte.TERMPROP_XTERM_TITLE
-                      and self._al_cambiar_titulo(term.get_termprop_string(nombre)[0]))
+            t.connect(
+                "termprop-changed",
+                lambda term, nombre: (
+                    nombre == Vte.TERMPROP_XTERM_TITLE and self._al_cambiar_titulo(term.get_termprop_string(nombre)[0])
+                ),
+            )
         else:
             t.connect("window-title-changed", lambda term: self._al_cambiar_titulo(term.get_window_title()))
 
         cuerpo = Gtk.Box()
         cuerpo.pack_start(t, True, True, 0)
-        cuerpo.pack_start(Gtk.Scrollbar(orientation=Gtk.Orientation.VERTICAL,
-                                        adjustment=t.get_vadjustment()), False, False, 0)
+        cuerpo.pack_start(Gtk.Scrollbar(orientation=Gtk.Orientation.VERTICAL, adjustment=t.get_vadjustment()), False, False, 0)
         self.caja.pack_start(cabecera, False, False, 0)
         self.caja.pack_start(self._crear_busqueda(), False, False, 0)
         self.caja.pack_start(cuerpo, True, True, 0)
@@ -213,7 +231,7 @@ class Panel:
             return False
         self.lbl_coincidencias.set_text("" if n is None else (f"{n}+" if n >= 9999 else plural(n, "resultado")))
         self.term.unselect_all()
-        self.term.search_find_previous()   # el más reciente: desde abajo hacia arriba
+        self.term.search_find_previous()  # el más reciente: desde abajo hacia arriba
         return False
 
     def _contar(self, mayus):
@@ -224,7 +242,7 @@ class Panel:
             flujo.close()
             texto = flujo.steal_as_bytes().get_data().decode("utf-8", "replace")
         except (re.error, GLib.Error):
-            return None   # p. ej. una regex que entiende VTE pero no Python: se busca igual, sin contar
+            return None  # p. ej. una regex que entiende VTE pero no Python: se busca igual, sin contar
         n = 0
         for _ in patron.finditer(texto):
             n += 1
@@ -256,8 +274,13 @@ class Panel:
         self.term.set_colors(self.app.color(texto), self.app.color(fondo), [self.app.color(c) for c in paleta])
 
     def pintar_cabecera(self, color):
-        pintar(self.cabecera, f".cabecera-panel {{ background: alpha({color}, 0.16); }}"
-                              f".panel.activo .cabecera-panel {{ background: alpha({color}, 0.42); }}" if color else None)
+        pintar(
+            self.cabecera,
+            f".cabecera-panel {{ background: alpha({color}, 0.16); }}"
+            f".panel.activo .cabecera-panel {{ background: alpha({color}, 0.42); }}"
+            if color
+            else None,
+        )
 
     def _click_cabecera(self, widget, ev):
         if ev.type == Gdk.EventType._2BUTTON_PRESS and ev.button == 1:
@@ -268,7 +291,7 @@ class Panel:
     def nombrar_agente(self):
         """Los ítems «Claude al lado / abajo» del menú dicen el agente del proyecto."""
         nombre = nombre_agente(self.proyecto.agente)
-        for item, donde in zip(self.items_agente, ("al lado", "abajo")):
+        for item, donde in zip(self.items_agente, ("al lado", "abajo"), strict=False):
             item.set_label(f"{nombre} {donde}")
 
     def actualizar_cabecera(self):
@@ -314,12 +337,14 @@ class Panel:
         sid = self.sesion_agente
         if self.agente == "codex":
             # notify: Codex avisa al terminar cada turno (y así sabemos su id para retomarla después)
-            opciones = resto + " -c " + shlex.quote("notify=" + json.dumps([sys.executable, str(config.SCRIPT), "--hook", "codex"]))
+            opciones = (
+                resto + " -c " + shlex.quote("notify=" + json.dumps([sys.executable, str(config.SCRIPT), "--hook", "codex"]))
+            )
             prompt = f" {shlex.quote(inicial)}" if inicial else ""
             if sid and conversacion_codex(sid):
                 return f"{exe} resume{opciones} {shlex.quote(sid)}{prompt}"
             if self.continuar and not inicial:
-                return f"{exe} resume --last{opciones}"   # si no había ninguna ahí, empieza una nueva
+                return f"{exe} resume --last{opciones}"  # si no había ninguna ahí, empieza una nueva
             return f"{exe}{opciones}{prompt}"
         if self.agente == "gemini":
             base = exe + resto
@@ -350,8 +375,9 @@ class Panel:
             env.append("ORQUESTA_NOTIFY_CODEX=" + json.dumps(notify_codex_original()))
         self.terminado = False
         self.inicio = time.time()
-        self.term.spawn_async(Vte.PtyFlags.DEFAULT, cwd, self.argv(), env, GLib.SpawnFlags.DEFAULT,
-                              None, None, -1, None, self._al_arrancar, None)
+        self.term.spawn_async(
+            Vte.PtyFlags.DEFAULT, cwd, self.argv(), env, GLib.SpawnFlags.DEFAULT, None, None, -1, None, self._al_arrancar, None
+        )
 
     def _al_arrancar(self, term, pid, error, *_):
         if error:
@@ -381,7 +407,7 @@ class Panel:
             texto = flujo.steal_as_bytes().get_data().decode("utf-8", "replace")
         except GLib.Error:
             return
-        lineas = [l for l in texto.rstrip().split("\n") if not l.startswith("── restaurado de la sesión")]
+        lineas = [linea for linea in texto.rstrip().split("\n") if not linea.startswith("── restaurado de la sesión")]
         lineas = lineas[-LINEAS_GUARDADAS:]
         SCROLL.mkdir(parents=True, exist_ok=True)
         (SCROLL / f"{self.id}.txt").write_text("\n".join(lineas) + "\n", encoding="utf-8")
@@ -407,7 +433,7 @@ class Panel:
         self.mtime_evento = mtime
         info = leer_json(archivo, {})
         if info.get("agente", "claude") != self.agente:
-            return False   # lo dejó otro agente que corrió en este panel
+            return False  # lo dejó otro agente que corrió en este panel
         if info.get("session_id"):
             self.sesion_agente = info["session_id"]
             self.transcript = info.get("transcript")
@@ -445,16 +471,22 @@ class Panel:
         return False
 
     def a_dict(self):
-        return {"id": self.id, "cmd": self.cmd, "cwd": self.cwd_actual(),
-                "sesion": self.sesion_agente, "transcript": self.transcript,
-                "continuar": self.continuar, "inicial": self.inicial}
+        return {
+            "id": self.id,
+            "cmd": self.cmd,
+            "cwd": self.cwd_actual(),
+            "sesion": self.sesion_agente,
+            "transcript": self.transcript,
+            "continuar": self.continuar,
+            "inicial": self.inicial,
+        }
 
     def agente_vivo(self):
         """¿Hay un agente corriendo en este panel? (si salió de él, ahí hay una terminal normal)."""
         if not self.pid or self.terminado or not self.agente:
             return False
         nombre = AGENTES[self.agente]["bin"].encode()
-        nombres = {nombre, nombre + b".js", nombre + b".mjs"}   # los de npm corren como `node …/codex.js`
+        nombres = {nombre, nombre + b".js", nombre + b".mjs"}  # los de npm corren como `node …/codex.js`
         for pid in procesos_de_sesion(self.pid):
             try:
                 with open(f"/proc/{pid}/cmdline", "rb") as f:
@@ -489,7 +521,10 @@ class Panel:
         self.terminado = True
         self.estado = "inactivo"
         self.actualizar_cabecera()
-        term.feed(b"\r\n\x1b[2m[el proceso termin\xc3\xb3 \xc2\xb7 Enter para reiniciar \xc2\xb7 Ctrl+Shift+W para cerrar el panel]\x1b[0m\r\n")
+        term.feed(
+            b"\r\n\x1b[2m[el proceso termin\xc3\xb3 \xc2\xb7 Enter para reiniciar "
+            b"\xc2\xb7 Ctrl+Shift+W para cerrar el panel]\x1b[0m\r\n"
+        )
         self.proyecto.refrescar_fila()
 
     def _al_cambiar(self, *_):

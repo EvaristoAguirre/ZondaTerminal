@@ -1,4 +1,5 @@
 """Temas Rústico y Brisa, modo claro / oscuro y el botón «Agregar proyecto»."""
+
 import os
 import sys
 
@@ -10,7 +11,7 @@ from orquesta.ui.gtk import Gtk  # noqa: E402
 
 
 def hexa(rgba):
-    return "#%02x%02x%02x" % tuple(int(round(x * 255)) for x in (rgba.red, rgba.green, rgba.blue))
+    return "#" + "".join(f"{round(x * 255):02x}" for x in (rgba.red, rgba.green, rgba.blue))
 
 
 def pasos(e):
@@ -38,10 +39,14 @@ def pasos(e):
     tema_sistema = ajustes.get_property("gtk-theme-name")
     app.alternar_modo()
     e.bombear(0.3)
-    e.verificar(colores.MODO["actual"] == "claro" and not ajustes.get_property("gtk-application-prefer-dark-theme"),
-                "pasa a claro")
-    e.verificar(not ajustes.get_property("gtk-theme-name").lower().endswith("-dark"), "usa la variante clara del tema de GTK",
-                ajustes.get_property("gtk-theme-name"))
+    e.verificar(
+        colores.MODO["actual"] == "claro" and not ajustes.get_property("gtk-application-prefer-dark-theme"), "pasa a claro"
+    )
+    e.verificar(
+        not ajustes.get_property("gtk-theme-name").lower().endswith("-dark"),
+        "usa la variante clara del tema de GTK",
+        ajustes.get_property("gtk-theme-name"),
+    )
     e.verificar(hexa(panel.term.get_color_background_for_draw()) == "#ffffff", "terminal clara")
     e.verificar(app.boton_modo.get_tooltip_text() == "Pasar a modo oscuro", "el botón ofrece volver")
     app.aplicar_tema("brisa")
@@ -52,8 +57,10 @@ def pasos(e):
     e.verificar((ventana.get("modo"), ventana.get("tema")) == ("claro", "brisa"), "se guarda en la sesión")
     app.alternar_modo()
     e.bombear(0.3)
-    e.verificar(ajustes.get_property("gtk-theme-name") == tema_sistema and ajustes.get_property("gtk-application-prefer-dark-theme"),
-                "en oscuro vuelve tu tema de GTK")
+    e.verificar(
+        ajustes.get_property("gtk-theme-name") == tema_sistema and ajustes.get_property("gtk-application-prefer-dark-theme"),
+        "en oscuro vuelve tu tema de GTK",
+    )
     e.verificar(hexa(panel.term.get_color_background_for_draw()) == "#15151c", "terminal oscura de nuevo")
     app.aplicar_tema("rustico")
 

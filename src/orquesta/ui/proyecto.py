@@ -1,10 +1,10 @@
 """Un proyecto o tarea: su fila en la lista, sus paneles y su barra."""
+
 import os
 import re
 import shlex
 from pathlib import Path
 
-from orquesta.ui.gtk import GLib, GObject, Gdk, Gio, Gtk, Pango, cairo
 from orquesta.agentes import AGENTE, AGENTES, agente_de, nombre_agente, ruta_agente, tipo_de
 from orquesta.colores import COLORES_PROYECTO, TEMA, tono
 from orquesta.config import EVENTOS, SCROLL
@@ -13,17 +13,18 @@ from orquesta.git import ErrorGit, git, git_ok
 from orquesta.sistema import avisar
 from orquesta.textos import bonita, plural
 from orquesta.ui.acciones_git import AccionesGit
+from orquesta.ui.gtk import Gdk, Gio, GLib, GObject, Gtk, Pango, cairo
 from orquesta.ui.panel import Panel
 from orquesta.ui.revisor import Revisor
 from orquesta.ui.selector_ramas import SelectorRamas
 from orquesta.ui.tema import OBJETIVO_ARRASTRE, iniciales, pintar, tematizar, vestir_boton
 from orquesta.ui.vista_commit import VistaCommit
 
-
 # ---------------------------------------------------------------------------
 # Un proyecto = una carpeta + sus paneles. Una tarea es un proyecto con `padre`:
 # vive en su propio git worktree, en su propia rama.
 # ---------------------------------------------------------------------------
+
 
 class Proyecto:
     def __init__(self, app, datos, padre=None):
@@ -31,7 +32,7 @@ class Proyecto:
         self.padre = padre
         self.nombre = datos["nombre"]
         self.ruta = datos["ruta"]
-        self.plantilla = datos.get("paneles") or (["claude", ""] if padre else ["claude"])   # "claude" = su agente
+        self.plantilla = datos.get("paneles") or (["claude", ""] if padre else ["claude"])  # "claude" = su agente
         self.agente_propio = datos.get("agente") if datos.get("agente") in AGENTES else None
         self.rama = datos.get("rama")
         self.base = datos.get("base")
@@ -40,20 +41,20 @@ class Proyecto:
         self.git_top = None if padre or not os.path.isdir(self.ruta) else git_ok(self.ruta, "rev-parse", "--show-toplevel")
         self.tareas = []
         self.paneles = []
-        self.guardados = []      # paneles de la última sesión, para cuando se reabra
+        self.guardados = []  # paneles de la última sesión, para cuando se reabra
         self.abierto = False
-        self.actividad = False   # hubo salida mientras no lo mirabas
-        self.no_visto = False    # el agente terminó y no lo viste
+        self.actividad = False  # hubo salida mientras no lo mirabas
+        self.no_visto = False  # el agente terminó y no lo viste
         self.ultimo_foco = None
         self.resumen_git = ""
         self.commits = 0
         self._git_en_curso = False
-        self.comentarios = []    # comentarios de revisión pendientes de enviar al agente
+        self.comentarios = []  # comentarios de revisión pendientes de enviar al agente
         self.revisor = None
         self.selector_rama = None
-        self.raiz = None         # árbol de divisiones con los paneles abiertos
+        self.raiz = None  # árbol de divisiones con los paneles abiertos
         self.disposicion_guardada = None
-        self.zoom = None         # panel maximizado (Ctrl+Shift+X)
+        self.zoom = None  # panel maximizado (Ctrl+Shift+X)
         self.color = datos.get("color")
         self._crear_widgets()
 
@@ -123,12 +124,18 @@ class Proyecto:
         a = AGENTES[self.agente]
         caja = Gtk.Box()
         caja.get_style_context().add_class("linked")
-        principal = self.boton_agente = self._boton(a["nombre"], "list-add-symbolic", f"Nuevo panel con {a['largo']} — sale al lado",
-                                                    lambda *_: self.agregar_panel(self.cmd_agente(), "h"))
+        principal = self.boton_agente = self._boton(
+            a["nombre"],
+            "list-add-symbolic",
+            f"Nuevo panel con {a['largo']} — sale al lado",
+            lambda *_: self.agregar_panel(self.cmd_agente(), "h"),
+        )
         tematizar(principal, "utilities-terminal-symbolic", a["glifo"])
         self.botones_barra.append(principal)
-        flecha = Gtk.Button(image=Gtk.Image.new_from_icon_name("pan-down-symbolic", Gtk.IconSize.BUTTON),
-                            tooltip_text="Dónde sale, y qué agente usa este proyecto (Claude, Codex o Gemini)")
+        flecha = Gtk.Button(
+            image=Gtk.Image.new_from_icon_name("pan-down-symbolic", Gtk.IconSize.BUTTON),
+            tooltip_text="Dónde sale, y qué agente usa este proyecto (Claude, Codex o Gemini)",
+        )
         flecha.connect("clicked", self._menu_agente)
         caja.pack_start(principal, False, False, 0)
         caja.pack_start(flecha, False, False, 0)
@@ -137,8 +144,10 @@ class Proyecto:
     def _menu_agente(self, boton):
         menu = Gtk.Menu()
         actual = AGENTES[self.agente]["nombre"]
-        for etiqueta, o in ((f"{actual} al lado   →   (división vertical)", "h"),
-                            (f"{actual} abajo   ↓   (división horizontal)", "v")):
+        for etiqueta, o in (
+            (f"{actual} al lado   →   (división vertical)", "h"),
+            (f"{actual} abajo   ↓   (división horizontal)", "v"),
+        ):
             item = Gtk.MenuItem(label=etiqueta)
             item.connect("activate", lambda _i, o=o: self.agregar_panel(self.cmd_agente(), o))
             menu.append(item)
@@ -173,15 +182,19 @@ class Proyecto:
         self.fila.get_style_context().add_class("fila-proyecto")
         caja = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
         arriba = self.arriba = Gtk.Box(spacing=6)
-        self.caja_fila = Gtk.Box(spacing=10)    # en Brisa, el avatar va acá a la izquierda de todo
+        self.caja_fila = Gtk.Box(spacing=10)  # en Brisa, el avatar va acá a la izquierda de todo
         self.lbl_nombre = Gtk.Label(xalign=0)
         nombre = GLib.markup_escape_text(self.nombre)
         self.lbl_nombre.set_markup(f"↳ {nombre}" if self.padre else f"<b>{nombre}</b>")
         self.lbl_nombre.get_style_context().add_class("nombre")
         self.lbl_nombre.set_ellipsize(Pango.EllipsizeMode.END)
         self.spinner = Gtk.Spinner()
-        self.punto = Gtk.Button(relief=Gtk.ReliefStyle.NONE, tooltip_text="Elegir un color para identificarlo",
-                                valign=Gtk.Align.CENTER, can_focus=False)
+        self.punto = Gtk.Button(
+            relief=Gtk.ReliefStyle.NONE,
+            tooltip_text="Elegir un color para identificarlo",
+            valign=Gtk.Align.CENTER,
+            can_focus=False,
+        )
         self.punto.get_style_context().add_class("punto-color")
         self.punto.add(Gtk.Label())
         self.punto.connect("clicked", lambda b: self.elegir_color(b))
@@ -207,13 +220,14 @@ class Proyecto:
         self.fila.connect("drag-data-get", lambda _f, _c, datos, _i, _t: datos.set(datos.get_target(), 8, self.clave.encode()))
 
         # Página
-        self.botones_barra = []   # los que pasan a ícono si la barra no entra
+        self.botones_barra = []  # los que pasan a ícono si la barra no entra
         self.pagina = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         barra = self.barra = Gtk.Box(spacing=6)
         barra.get_style_context().add_class("barra-proyecto")
         barra.pack_start(self._boton_agente(), False, False, 0)
-        barra.pack_start(self._boton_dividible("Terminal", "utilities-terminal-symbolic", "Nueva terminal (Ctrl+Shift+T)", ""),
-                         False, False, 0)
+        barra.pack_start(
+            self._boton_dividible("Terminal", "utilities-terminal-symbolic", "Nueva terminal (Ctrl+Shift+T)", ""), False, False, 0
+        )
         barra.pack_start(self._boton_comando(), False, False, 0)
 
         if self.padre:
@@ -222,11 +236,21 @@ class Proyecto:
             self.lbl_info.set_ellipsize(Pango.EllipsizeMode.END)
             self.lbl_info.set_text(f"rama {self.rama} ← {self.base}")
             barra.pack_start(self.lbl_info, True, True, 0)
-            borrar = tematizar(self._boton("Borrar tarea", "user-trash-symbolic",
-                                           "Borra la carpeta de la tarea (y si quieres, su rama)",
-                                           lambda *_: self.app.borrar_tarea(self)), "user-trash-symbolic")
-            fusionar = self._boton(f"Fusionar en {self.base}", "object-select-symbolic",
-                                   f"Hace merge de la rama {self.rama} en {self.base}, en la carpeta principal", lambda *_: self.fusionar())
+            borrar = tematizar(
+                self._boton(
+                    "Borrar tarea",
+                    "user-trash-symbolic",
+                    "Borra la carpeta de la tarea (y si quieres, su rama)",
+                    lambda *_: self.app.borrar_tarea(self),
+                ),
+                "user-trash-symbolic",
+            )
+            fusionar = self._boton(
+                f"Fusionar en {self.base}",
+                "object-select-symbolic",
+                f"Hace merge de la rama {self.rama} en {self.base}, en la carpeta principal",
+                lambda *_: self.fusionar(),
+            )
             fusionar.get_style_context().add_class("suggested-action")
             tematizar(fusionar, "object-select-symbolic", solo_compacto=True)
             self.botones_barra += [borrar, fusionar]
@@ -234,9 +258,12 @@ class Proyecto:
             barra.pack_end(fusionar, False, False, 0)
         else:
             if self.git_top:
-                tarea = self._boton("Nueva tarea", "list-add-symbolic",
-                                    "Crea un git worktree con su propia rama, su agente y su terminal",
-                                    lambda *_: self.app.dialogo_nueva_tarea(self))
+                tarea = self._boton(
+                    "Nueva tarea",
+                    "list-add-symbolic",
+                    "Crea un git worktree con su propia rama, su agente y su terminal",
+                    lambda *_: self.app.dialogo_nueva_tarea(self),
+                )
                 tarea.get_style_context().add_class("suggested-action")
                 tematizar(tarea, "list-add-symbolic", solo_compacto=True)
                 self.botones_barra.append(tarea)
@@ -246,13 +273,17 @@ class Proyecto:
             quitar.connect("clicked", lambda *_: self.app.quitar_proyecto(self))
             barra.pack_end(quitar, False, False, 0)
 
-        self.btn_cerrar = tematizar(Gtk.Button(label="Cerrar", tooltip_text="Cerrar: detiene sus procesos. Al reabrir vuelve "
-                                                                     "todo como estaba."), "system-shutdown-symbolic")
+        self.btn_cerrar = tematizar(
+            Gtk.Button(label="Cerrar", tooltip_text="Cerrar: detiene sus procesos. Al reabrir vuelve todo como estaba."),
+            "system-shutdown-symbolic",
+        )
         self.botones_barra.append(self.btn_cerrar)
         self.btn_cerrar.connect("clicked", lambda *_: self.cerrar(confirmar=True))
         carpeta = Gtk.Button.new_from_icon_name("folder-open-symbolic", Gtk.IconSize.BUTTON)
         carpeta.set_tooltip_text("Abrir la carpeta")
-        carpeta.connect("clicked", lambda *_: Gtk.show_uri_on_window(self.app.win, Path(self.ruta).as_uri(), Gtk.get_current_event_time()))
+        carpeta.connect(
+            "clicked", lambda *_: Gtk.show_uri_on_window(self.app.win, Path(self.ruta).as_uri(), Gtk.get_current_event_time())
+        )
         barra.pack_end(self.btn_cerrar, False, False, 0)
         barra.pack_end(carpeta, False, False, 0)
 
@@ -289,8 +320,9 @@ class Proyecto:
         self.contenido.add_named(self.vistas, "abierto")
         self.contenido.add_named(cerrado, "cerrado")
         # La barra puede recortarse si la ventana es angosta, en vez de obligar a achicar la lista de proyectos.
-        recorte = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.EXTERNAL, vscrollbar_policy=Gtk.PolicyType.NEVER,
-                                     propagate_natural_height=True)
+        recorte = Gtk.ScrolledWindow(
+            hscrollbar_policy=Gtk.PolicyType.EXTERNAL, vscrollbar_policy=Gtk.PolicyType.NEVER, propagate_natural_height=True
+        )
         recorte.add(barra)
         recorte.connect("size-allocate", lambda w, a: self._ajustar_barra(a.width))
         self.pagina.pack_start(recorte, False, False, 0)
@@ -314,7 +346,7 @@ class Proyecto:
             self.abrir()
         if not getattr(self, "vista_commit", None):
             self.vista_commit = VistaCommit(self)
-            self.vistas.add_named(self.vista_commit.caja, "commit")     # sin título: no aparece como pestaña
+            self.vistas.add_named(self.vista_commit.caja, "commit")  # sin título: no aparece como pestaña
             self.vista_commit.caja.show_all()
         if self.vista_commit.cargar(ref):
             self.vistas.set_visible_child_name("commit")
@@ -339,8 +371,9 @@ class Proyecto:
 
     @staticmethod
     def _boton(texto, icono, tip, fn):
-        b = Gtk.Button(label=texto, image=Gtk.Image.new_from_icon_name(icono, Gtk.IconSize.BUTTON),
-                       always_show_image=True, tooltip_text=tip)
+        b = Gtk.Button(
+            label=texto, image=Gtk.Image.new_from_icon_name(icono, Gtk.IconSize.BUTTON), always_show_image=True, tooltip_text=tip
+        )
         b.connect("clicked", fn)
         return b
 
@@ -352,8 +385,10 @@ class Proyecto:
         tematizar(principal, "utilities-terminal-symbolic")
         self.botones_barra.append(principal)
         menu = Gtk.Menu()
-        for etiqueta, orientacion in ((f"{texto} al lado   →   (división vertical)", "h"),
-                                      (f"{texto} abajo   ↓   (división horizontal)", "v")):
+        for etiqueta, orientacion in (
+            (f"{texto} al lado   →   (división vertical)", "h"),
+            (f"{texto} abajo   ↓   (división horizontal)", "v"),
+        ):
             item = Gtk.MenuItem(label=etiqueta)
             item.connect("activate", lambda _i, o=orientacion: self.agregar_panel(cmd, o))
             menu.append(item)
@@ -431,7 +466,7 @@ class Proyecto:
     def aplicar_tema(self):
         """Rústico: el punto de color al lado del nombre. Brisa: un avatar con iniciales y pestañas con íconos."""
         brisa = TEMA["actual"] == "brisa"
-        self._compactar_barra(False)     # con el tema nuevo se vuelve a medir si la barra entra
+        self._compactar_barra(False)  # con el tema nuevo se vuelve a medir si la barra entra
         destino = self.caja_fila if brisa else self.arriba
         if self.punto.get_parent() is not destino:
             self.punto.get_parent().remove(self.punto)
@@ -450,11 +485,16 @@ class Proyecto:
             pintar(self.fila, None)
             pintar(self.barra, None)
             tam = 22 if self.padre else 32
-            pintar(self.punto, f"* {{ background: {c or '#3a3a48'}; background-image: none; border: none; box-shadow: none; "
-                               f"border-radius: 0; min-width: {tam}px; min-height: {tam}px; padding: 0; }}")
+            pintar(
+                self.punto,
+                f"* {{ background: {c or '#3a3a48'}; background-image: none; border: none; box-shadow: none; "
+                f"border-radius: 0; min-width: {tam}px; min-height: {tam}px; padding: 0; }}",
+            )
             texto = (self.nombre[:1] if self.padre else iniciales(self.nombre)).upper()
-            etiqueta.set_markup(f"<span foreground='{tono('#15131c' if c else '#d9d6e6')}' weight='heavy' "
-                                f"size='{'x-small' if self.padre else 'small'}'>{GLib.markup_escape_text(texto)}</span>")
+            etiqueta.set_markup(
+                f"<span foreground='{tono('#15131c' if c else '#d9d6e6')}' weight='heavy' "
+                f"size='{'x-small' if self.padre else 'small'}'>{GLib.markup_escape_text(texto)}</span>"
+            )
         else:
             pintar(self.punto, None)
             pintar(self.fila, f"* {{ border-left: 5px solid {c}; }}" if c else None)
@@ -482,8 +522,11 @@ class Proyecto:
         for i, (nombre, hexa) in enumerate(COLORES_PROYECTO):
             b = Gtk.Button(tooltip_text=nombre)
             borde = "#ffffff" if hexa == actual else "transparent"
-            pintar(b, f"* {{ background: {hexa}; background-image: none; min-width: 26px; min-height: 26px; "
-                      f"border-radius: 14px; padding: 0; border: 2px solid {borde}; box-shadow: none; }}")
+            pintar(
+                b,
+                f"* {{ background: {hexa}; background-image: none; min-width: 26px; min-height: 26px; "
+                f"border-radius: 14px; padding: 0; border: 2px solid {borde}; box-shadow: none; }}",
+            )
             b.connect("clicked", lambda _b, h=hexa: (pop.popdown(), self.poner_color(h)))
             grilla.attach(b, i % 5, i // 5, 1, 1)
         botones = Gtk.Box(spacing=6)
@@ -508,7 +551,7 @@ class Proyecto:
             d.set_rgba(self.app.color(self.color_efectivo()))
         if d.run() == Gtk.ResponseType.OK:
             c = d.get_rgba()
-            self.poner_color("#{:02x}{:02x}{:02x}".format(int(c.red * 255), int(c.green * 255), int(c.blue * 255)))
+            self.poner_color(f"#{int(c.red * 255):02x}{int(c.green * 255):02x}{int(c.blue * 255):02x}")
         d.destroy()
 
     def _click_fila(self, fila, ev):
@@ -517,14 +560,18 @@ class Proyecto:
         menu = Gtk.Menu()
         hermanos = self.padre.tareas if self.padre else self.app.proyectos
         posicion = hermanos.index(self) if self in hermanos else 0
-        opciones = [("Color…", lambda *_: GLib.idle_add(lambda: self.elegir_color(self.punto) and False), True),
-                    ("Subir   (Ctrl+Shift+RePág)", lambda *_: self.app.mover(self, -1), posicion > 0),
-                    ("Bajar   (Ctrl+Shift+AvPág)", lambda *_: self.app.mover(self, 1), posicion < len(hermanos) - 1),
-                    ("Abrir", lambda *_: self.abrir(), not self.abierto),
-                    ("Cerrar", lambda *_: self.cerrar(confirmar=True), self.abierto)]
+        opciones = [
+            ("Color…", lambda *_: GLib.idle_add(lambda: self.elegir_color(self.punto) and False), True),
+            ("Subir   (Ctrl+Shift+RePág)", lambda *_: self.app.mover(self, -1), posicion > 0),
+            ("Bajar   (Ctrl+Shift+AvPág)", lambda *_: self.app.mover(self, 1), posicion < len(hermanos) - 1),
+            ("Abrir", lambda *_: self.abrir(), not self.abierto),
+            ("Cerrar", lambda *_: self.cerrar(confirmar=True), self.abierto),
+        ]
         if self.padre:
-            opciones += [(f"Fusionar en {self.base}…", lambda *_: self.fusionar(), True),
-                         ("Borrar tarea…", lambda *_: self.app.borrar_tarea(self), True)]
+            opciones += [
+                (f"Fusionar en {self.base}…", lambda *_: self.fusionar(), True),
+                ("Borrar tarea…", lambda *_: self.app.borrar_tarea(self), True),
+            ]
         else:
             if self.git_top:
                 opciones.append(("Nueva tarea…", lambda *_: self.app.dialogo_nueva_tarea(self), True))
@@ -550,7 +597,7 @@ class Proyecto:
             superficie.set_device_offset(-max(0, min(a.width, x - a.x)), -max(0, min(a.height, y - a.y)))
             Gtk.drag_set_icon_surface(contexto, superficie)
         except Exception:
-            pass   # sin dibujo propio: GTK usa el ícono de arrastre por defecto
+            pass  # sin dibujo propio: GTK usa el ícono de arrastre por defecto
 
     # --- abrir / cerrar ---
     def abrir(self, paneles=None):
@@ -567,7 +614,7 @@ class Proyecto:
         raiz = deserializar(disposicion, por_id) if disposicion else None
         if raiz is None:
             raiz = en_fila(creados)
-        elif por_id:   # paneles que no estaban en el árbol guardado: van a la derecha
+        elif por_id:  # paneles que no estaban en el árbol guardado: van a la derecha
             raiz = Division("h", raiz, en_fila(list(por_id.values())), 0.66)
         self.raiz = raiz
         self.paneles = hojas(raiz)
@@ -587,7 +634,7 @@ class Proyecto:
         comandos = {a["bin"] for a in AGENTES.values()}
         for cmd in self.plantilla:
             if cmd.strip() in comandos:
-                cmd = self.cmd_agente()   # la plantilla dice "su agente", aunque lo hayas cambiado después
+                cmd = self.cmd_agente()  # la plantilla dice "su agente", aunque lo hayas cambiado después
             d = {"cmd": cmd}
             if tipo_de(cmd) == "agente" and primero:
                 d["continuar"] = True
@@ -599,8 +646,11 @@ class Proyecto:
         if not self.abierto:
             return True
         if confirmar and any(p.estado == "trabajando" for p in self.paneles):
-            if not self.app.confirmar(f"{self.quien_trabaja()} está trabajando en «{self.clave}».",
-                                      "Si lo cierras se corta lo que está haciendo.", "Cerrar igual"):
+            if not self.app.confirmar(
+                f"{self.quien_trabaja()} está trabajando en «{self.clave}».",
+                "Si lo cierras se corta lo que está haciendo.",
+                "Cerrar igual",
+            ):
                 return False
         for p in self.paneles:
             p.guardar_pantalla(forzar=True)
@@ -660,8 +710,10 @@ class Proyecto:
         if panel not in self.paneles:
             return
         if panel.estado == "trabajando" and not self.app.confirmar(
-                f"{nombre_agente(panel.agente)} está trabajando en este panel.", "Si lo cierras se corta lo que está haciendo.",
-                "Cerrar igual"):
+            f"{nombre_agente(panel.agente)} está trabajando en este panel.",
+            "Si lo cierras se corta lo que está haciendo.",
+            "Cerrar igual",
+        ):
             return
         self.raiz = quitar_hoja(self.raiz, panel)
         self.paneles = hojas(self.raiz)
@@ -745,8 +797,7 @@ class Proyecto:
         if not isinstance(nodo, Division):
             return nodo.caja
         horizontal = nodo.orientacion == "h"
-        division = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL if horizontal else Gtk.Orientation.VERTICAL,
-                             wide_handle=True)
+        division = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL if horizontal else Gtk.Orientation.VERTICAL, wide_handle=True)
         division.pack1(self._widget(nodo.a), True, False)
         division.pack2(self._widget(nodo.b), True, False)
         nodo.lista = False
@@ -788,9 +839,11 @@ class Proyecto:
             return
         if not os.path.isdir(self.worktree):
             return self._poner_resumen("⚠ la carpeta de la tarea no existe")
-        script = ('echo "C=$(git rev-list --count "$1"..HEAD 2>/dev/null)"; '
-                  'echo "D=$(git diff --shortstat "$(git merge-base "$1" HEAD 2>/dev/null)" 2>/dev/null)"; '
-                  'echo "S=$(git status --porcelain 2>/dev/null | wc -l)"')
+        script = (
+            'echo "C=$(git rev-list --count "$1"..HEAD 2>/dev/null)"; '
+            'echo "D=$(git diff --shortstat "$(git merge-base "$1" HEAD 2>/dev/null)" 2>/dev/null)"; '
+            'echo "S=$(git status --porcelain 2>/dev/null | wc -l)"'
+        )
         try:
             lanzador = Gio.SubprocessLauncher.new(Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_SILENCE)
             lanzador.set_cwd(self.worktree)
@@ -806,7 +859,7 @@ class Proyecto:
             _, salida, _ = proc.communicate_utf8_finish(resultado)
         except GLib.Error:
             return
-        datos = dict(l.split("=", 1) for l in (salida or "").splitlines() if "=" in l)
+        datos = dict(linea.split("=", 1) for linea in (salida or "").splitlines() if "=" in linea)
 
         def numero(texto):
             try:
@@ -837,22 +890,33 @@ class Proyecto:
         app, top = self.app, self.padre.git_top
         try:
             if os.path.isdir(self.worktree) and git(self.worktree, "status", "--porcelain"):
-                return app.aviso("La tarea tiene cambios sin commitear",
-                                 "Commitéalos primero (o pídeselo a tu agente) y vuelve a intentar.")
+                return app.aviso(
+                    "La tarea tiene cambios sin commitear", "Commitéalos primero (o pídeselo a tu agente) y vuelve a intentar."
+                )
             n = int(git(top, "rev-list", "--count", f"{self.base}..{self.rama}") or 0)
             if not n:
-                return app.aviso("No hay nada para fusionar", f"La rama {self.rama} no tiene commits que no estén en {self.base}.")
+                return app.aviso(
+                    "No hay nada para fusionar", f"La rama {self.rama} no tiene commits que no estén en {self.base}."
+                )
             actual = git(top, "rev-parse", "--abbrev-ref", "HEAD")
             if actual != self.base:
-                return app.aviso(f"En «{self.padre.nombre}» está activa la rama «{actual}»",
-                                 f"Para fusionar, la carpeta principal tiene que estar en «{self.base}».")
+                return app.aviso(
+                    f"En «{self.padre.nombre}» está activa la rama «{actual}»",
+                    f"Para fusionar, la carpeta principal tiene que estar en «{self.base}».",
+                )
             if git(top, "status", "--porcelain", "--untracked-files=no"):
-                return app.aviso(f"«{self.padre.nombre}» tiene cambios sin commitear",
-                                 "Commitéalos o guárdalos (git stash) en la carpeta principal y vuelve a intentar.")
+                return app.aviso(
+                    f"«{self.padre.nombre}» tiene cambios sin commitear",
+                    "Commitéalos o guárdalos (git stash) en la carpeta principal y vuelve a intentar.",
+                )
         except (ErrorGit, ValueError) as e:
             return app.aviso("No se pudo revisar la tarea", str(e))
-        if not app.confirmar(f"¿Fusionar {plural(n, 'commit')} de «{self.rama}» en «{self.base}»?",
-                             f"Se hace un merge en {bonita(top)}.", "Fusionar", destructivo=False):
+        if not app.confirmar(
+            f"¿Fusionar {plural(n, 'commit')} de «{self.rama}» en «{self.base}»?",
+            f"Se hace un merge en {bonita(top)}.",
+            "Fusionar",
+            destructivo=False,
+        ):
             return
         try:
             git(top, "merge", "--no-ff", "-m", f"Fusionar tarea {self.rama}", self.rama)
@@ -864,8 +928,11 @@ class Proyecto:
             git_ok(top, "merge", "--abort")
             return app.aviso("No se pudo fusionar", str(e))
         self.actualizar_git()
-        if app.confirmar(f"Listo: «{self.rama}» ya está en «{self.base}»",
-                         "¿Borrar la tarea ahora? Se borran su carpeta y su rama.", "Borrar tarea"):
+        if app.confirmar(
+            f"Listo: «{self.rama}» ya está en «{self.base}»",
+            "¿Borrar la tarea ahora? Se borran su carpeta y su rama.",
+            "Borrar tarea",
+        ):
             app.borrar_tarea(self, preguntar=False, borrar_rama=True)
 
     # --- cambiar de rama ---
@@ -887,11 +954,18 @@ class Proyecto:
         ojo = "\n\n⚠ Hay un agente trabajando en este proyecto: va a ver los archivos de la otra rama." if trabajando else ""
         guardar_aparte = False
         if cambios and not nueva:
-            d = Gtk.MessageDialog(transient_for=self.app.win, modal=True, message_type=Gtk.MessageType.QUESTION,
-                                  buttons=Gtk.ButtonsType.NONE, text=f"Tienes {plural(len(cambios), 'archivo')} con cambios sin commitear")
-            d.format_secondary_text(f"¿Qué hago con ellos al cambiar a «{destino}»?\n\n"
-                                    f"• Llevarlos: siguen en tu carpeta, ahora sobre «{destino}» (si chocan con esa rama, git no cambia).\n"
-                                    f"• Guardarlos aparte: quedan en el stash y la carpeta queda limpia; los recuperas con git stash pop." + ojo)
+            d = Gtk.MessageDialog(
+                transient_for=self.app.win,
+                modal=True,
+                message_type=Gtk.MessageType.QUESTION,
+                buttons=Gtk.ButtonsType.NONE,
+                text=f"Tienes {plural(len(cambios), 'archivo')} con cambios sin commitear",
+            )
+            d.format_secondary_text(
+                f"¿Qué hago con ellos al cambiar a «{destino}»?\n\n"
+                f"• Llevarlos: siguen en tu carpeta, ahora sobre «{destino}» (si chocan con esa rama, git no cambia).\n"
+                f"• Guardarlos aparte: quedan en el stash y la carpeta queda limpia; los recuperas con git stash pop." + ojo
+            )
             d.add_button("Cancelar", Gtk.ResponseType.CANCEL)
             d.add_button("Guardarlos aparte (stash)", 2)
             d.add_button(f"Llevarlos a «{destino}»", 1).get_style_context().add_class("suggested-action")
@@ -900,8 +974,9 @@ class Proyecto:
             if respuesta not in (1, 2):
                 return
             guardar_aparte = respuesta == 2
-        elif trabajando and not self.app.confirmar(f"¿Cambiar «{self.nombre}» a «{destino}»?", ojo.strip(), "Cambiar de rama",
-                                                   destructivo=False):
+        elif trabajando and not self.app.confirmar(
+            f"¿Cambiar «{self.nombre}» a «{destino}»?", ojo.strip(), "Cambiar de rama", destructivo=False
+        ):
             return
 
         def fin(ok, salida):
@@ -913,14 +988,23 @@ class Proyecto:
                     extra = "Esa rama ya está abierta en otra carpeta (por ejemplo, una tarea)."
                 self.app.aviso_salida(f"No se pudo cambiar a «{destino}»", salida, extra=extra)
             elif guardar_aparte:
-                self.app.aviso("Listo", f"Estás en «{destino}». Tus cambios quedaron guardados aparte (stash): "
-                                        "para recuperarlos, en una terminal: git stash pop")
+                self.app.aviso(
+                    "Listo",
+                    f"Estás en «{destino}». Tus cambios quedaron guardados aparte (stash): "
+                    "para recuperarlos, en una terminal: git stash pop",
+                )
             self.app.rama_cambiada(self)
 
         if guardar_aparte:
-            self.app.correr(raiz, ["git", "stash", "push", "-u", "-m", f"orquesta: antes de cambiar a {destino}"],
-                            lambda ok, s: self.app.correr(raiz, argv, fin) if ok else
-                            self.app.aviso_salida("No se pudieron guardar los cambios aparte", s))
+            self.app.correr(
+                raiz,
+                ["git", "stash", "push", "-u", "-m", f"orquesta: antes de cambiar a {destino}"],
+                lambda ok, s: (
+                    self.app.correr(raiz, argv, fin)
+                    if ok
+                    else self.app.aviso_salida("No se pudieron guardar los cambios aparte", s)
+                ),
+            )
         else:
             self.app.correr(raiz, argv, fin)
 
@@ -939,13 +1023,18 @@ class Proyecto:
             cuentas = (git_ok(raiz, "rev-list", "--left-right", "--count", "@{upstream}...HEAD") or "").split()
             if len(cuentas) == 2 and all(c.isdigit() for c in cuentas):
                 atras, adelante = int(cuentas[0]), int(cuentas[1])
-        return {"rama": rama, "upstream": upstream, "atras": atras, "adelante": adelante,
-                "remotos": (git_ok(raiz, "remote") or "").split()}
+        return {
+            "rama": rama,
+            "upstream": upstream,
+            "atras": atras,
+            "adelante": adelante,
+            "remotos": (git_ok(raiz, "remote") or "").split(),
+        }
 
     def git_fetch(self, al_terminar=None, silencioso=False):
         extra = {}
         if silencioso and "GIT_SSH_COMMAND" not in os.environ:
-            extra["GIT_SSH_COMMAND"] = "ssh -o BatchMode=yes"   # en segundo plano: nunca pedir claves
+            extra["GIT_SSH_COMMAND"] = "ssh -o BatchMode=yes"  # en segundo plano: nunca pedir claves
 
         def fin(ok, salida):
             if not ok and not silencioso:
@@ -982,10 +1071,14 @@ class Proyecto:
             if not e2["adelante"]:
                 return self.app.correr(raiz, ["git", "merge", "--ff-only", "@{upstream}"], fin_merge)
             mios, suyos = e2["adelante"], e2["atras"]
-            if not self.app.confirmar(f"Tu rama y {e2['upstream']} se separaron",
-                                      f"Tienes {plural(mios, 'commit')} que {'no está' if mios == 1 else 'no están'} allá, "
-                                      f"y allá hay {suyos} {'commit nuevo' if suyos == 1 else 'commits nuevos'}. "
-                                      "¿Juntarlos con un merge?", "Hacer merge", destructivo=False):
+            if not self.app.confirmar(
+                f"Tu rama y {e2['upstream']} se separaron",
+                f"Tienes {plural(mios, 'commit')} que {'no está' if mios == 1 else 'no están'} allá, "
+                f"y allá hay {suyos} {'commit nuevo' if suyos == 1 else 'commits nuevos'}. "
+                "¿Juntarlos con un merge?",
+                "Hacer merge",
+                destructivo=False,
+            ):
                 return terminar(False)
             self.app.correr(raiz, ["git", "merge", "--no-edit", "@{upstream}"], fin_merge)
 
@@ -1008,13 +1101,18 @@ class Proyecto:
             argv = ["git", "push"]
         else:
             remoto = "origin" if "origin" in e["remotos"] else e["remotos"][0]
-            argv = ["git", "push", "-u", remoto, e["rama"]]   # primera vez: publica la rama y la deja vinculada
+            argv = ["git", "push", "-u", remoto, e["rama"]]  # primera vez: publica la rama y la deja vinculada
 
         def fin(ok, salida):
             if not ok:
                 rechazado = "rejected" in salida or "rechazad" in salida or "fetch first" in salida
-                self.app.aviso_salida("No se pudo subir (push)", salida, self, " ".join(shlex.quote(a) for a in argv),
-                                      extra="Hay commits nuevos en el remoto: primero haz Pull." if rechazado else "")
+                self.app.aviso_salida(
+                    "No se pudo subir (push)",
+                    salida,
+                    self,
+                    " ".join(shlex.quote(a) for a in argv),
+                    extra="Hay commits nuevos en el remoto: primero haz Pull." if rechazado else "",
+                )
             terminar(ok)
 
         self.app.correr(raiz, argv, fin)
@@ -1036,8 +1134,10 @@ class Proyecto:
             self.abrir()
         panel = self.panel_agente()
         if panel and panel.estado == "atencion":
-            self.app.aviso(f"{nombre_agente(panel.agente)} está esperando que le des un permiso",
-                           "Respóndele primero en su terminal y vuelve a intentar.")
+            self.app.aviso(
+                f"{nombre_agente(panel.agente)} está esperando que le des un permiso",
+                "Respóndele primero en su terminal y vuelve a intentar.",
+            )
             return False
         self.mostrar_vista("terminales")
         if panel:
@@ -1052,17 +1152,26 @@ class Proyecto:
     def ofrecer_resolver(self, raiz, conflictos, abortar, que):
         """Algo chocó (fusión, pull, cherry-pick…): cancelarlo (todo queda como estaba) o dejarlo a medias y
         resolverlo en Cambios. Devuelve True si se va a resolver."""
-        lista = [l for l in conflictos.splitlines() if l.strip()]
-        d = Gtk.MessageDialog(transient_for=self.app.win, modal=True, message_type=Gtk.MessageType.WARNING,
-                              buttons=Gtk.ButtonsType.NONE, text=f"{que}: {plural(len(lista), 'archivo')} en conflicto")
+        lista = [linea for linea in conflictos.splitlines() if linea.strip()]
+        d = Gtk.MessageDialog(
+            transient_for=self.app.win,
+            modal=True,
+            message_type=Gtk.MessageType.WARNING,
+            buttons=Gtk.ButtonsType.NONE,
+            text=f"{que}: {plural(len(lista), 'archivo')} en conflicto",
+        )
         detalle = "Chocan:\n" + "\n".join(lista[:12]) + ("\n…" if len(lista) > 12 else "")
         if abortar:
-            d.format_secondary_text(detalle + "\n\nPuedes cancelar y la carpeta queda como estaba, o resolverlos ahora: "
-                                    "en Cambios eliges en cada parte lo de acá, lo que llega o ambos (o se lo pides a tu agente).")
+            d.format_secondary_text(
+                detalle + "\n\nPuedes cancelar y la carpeta queda como estaba, o resolverlos ahora: "
+                "en Cambios eliges en cada parte lo de acá, lo que llega o ambos (o se lo pides a tu agente)."
+            )
             d.add_button("Cancelar (dejar todo como estaba)", Gtk.ResponseType.CANCEL)
         else:
-            d.format_secondary_text(detalle + "\n\nLo guardado sigue en la lista. Resuélvelos en Cambios: eliges en "
-                                    "cada parte lo de acá, lo que llega o ambos.")
+            d.format_secondary_text(
+                detalle + "\n\nLo guardado sigue en la lista. Resuélvelos en Cambios: eliges en "
+                "cada parte lo de acá, lo que llega o ambos."
+            )
             d.add_button("Después", Gtk.ResponseType.CANCEL)
         boton = d.add_button("Resolverlos", 1)
         boton.get_style_context().add_class("suggested-action")
@@ -1132,6 +1241,10 @@ class Proyecto:
     def a_sesion(self):
         paneles = [p.a_dict() for p in self.paneles] if self.abierto else self.guardados
         disposicion = serializar(self.raiz) if self.abierto else self.disposicion_guardada
-        return {"abierto": self.abierto, "paneles": paneles, "disposicion": disposicion,
-                "vista": "terminales" if self.vistas.get_visible_child_name() == "commit" else self.vistas.get_visible_child_name(),
-                "comentarios": self.comentarios}
+        return {
+            "abierto": self.abierto,
+            "paneles": paneles,
+            "disposicion": disposicion,
+            "vista": "terminales" if self.vistas.get_visible_child_name() == "commit" else self.vistas.get_visible_child_name(),
+            "comentarios": self.comentarios,
+        }

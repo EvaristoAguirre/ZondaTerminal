@@ -12,9 +12,9 @@ def test_que_agente_corre_cada_comando():
 
 
 def test_estado_por_el_titulo_de_la_terminal():
-    assert a.estado_por_titulo("⠼ proyecto") == "trabajando"                    # Codex trabajando
+    assert a.estado_por_titulo("⠼ proyecto") == "trabajando"  # Codex trabajando
     assert a.estado_por_titulo("[ ! ] Action Required | proyecto") == "atencion"
-    assert a.estado_por_titulo("✦  Working… (proyecto)") == "trabajando"         # Gemini
+    assert a.estado_por_titulo("✦  Working… (proyecto)") == "trabajando"  # Gemini
     assert a.estado_por_titulo("✋  Action Required (proyecto)") == "atencion"
     assert a.estado_por_titulo("◇  Ready (proyecto)") == "quieto"
     assert a.estado_por_titulo("") is None
@@ -23,8 +23,8 @@ def test_estado_por_el_titulo_de_la_terminal():
 def test_pedido_de_una_vez_va_por_stdin():
     for agente, esperado in (("claude", ["claude", "-p"]), ("codex", ["codex", "exec"]), ("gemini", ["gemini"])):
         argv, entrada = a.pedido_agente(agente, "explícame esto")
-        assert argv[:len(esperado)] == esperado and entrada == "explícame esto"
-    assert "--ephemeral" in a.pedido_agente("codex", "x")[0]          # Codex no guarda la conversación
+        assert argv[: len(esperado)] == esperado and entrada == "explícame esto"
+    assert "--ephemeral" in a.pedido_agente("codex", "x")[0]  # Codex no guarda la conversación
 
 
 def test_conversacion_codex_guardada(tmp_path, monkeypatch):
@@ -35,7 +35,7 @@ def test_conversacion_codex_guardada(tmp_path, monkeypatch):
     (carpeta / f"rollout-2026-12-03T14-37-46-{sid}.jsonl").write_text("{}")
     assert a.conversacion_codex(sid)
     assert not a.conversacion_codex("01a23cfb-0000-0000-0000-000000000000")
-    assert not a.conversacion_codex("../../algo")                    # nada de rutas raras
+    assert not a.conversacion_codex("../../algo")  # nada de rutas raras
 
 
 def test_notify_original_de_codex(tmp_path, monkeypatch):

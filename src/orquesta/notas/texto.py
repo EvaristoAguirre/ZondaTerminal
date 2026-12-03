@@ -1,9 +1,9 @@
 """Markdown de Obsidian: expresiones, enlaces, frontmatter y secciones."""
+
 import re
 import time
 from html import escape as html_escape
 from urllib.parse import quote
-
 
 EXT_IMAGEN = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".bmp", ".avif"}
 EXT_VIDEO = {".mp4", ".webm", ".mov", ".ogv"}
@@ -23,17 +23,28 @@ RE_WIKI_PARTES = re.compile(r"(!?\[\[)((?:[^\[\]|#\n\\]|\\(?!\|))*)((?:#[^\[\]|\
 RE_MDLINK_PARTES = re.compile(r"(\[[^\]\n]*\]\(\s*)(<?)([^)>\n]+?\.md)(#[^)\s>]*)?(>?)(\s*\))", re.I)
 RE_CODIGO_TODO = re.compile(r"^ *(`{3,}|~{3,}).*?(?:^ *\1|\Z)|`[^`\n]*`", re.S | re.M)
 RE_TAREA = re.compile(r"^(?:\s*>)*\s*(?:[-*+]|\d+[.)])\s+\[(.)\](?:\s+(.*))?$")
-PERMITIDAS = set("a abbr b big blockquote br center code del details div em figcaption figure font h1 h2 h3 h4 h5 h6 "
-                 "hr i img ins kbd li mark ol p pre s small span strong sub summary sup table tbody td th thead tr u "
-                 "ul".split())
+PERMITIDAS = set(
+    "a abbr b big blockquote br center code del details div em figcaption figure font h1 h2 h3 h4 h5 h6 "
+    "hr i img ins kbd li mark ol p pre s small span strong sub summary sup table tbody td th thead tr u "
+    "ul".split()
+)
 ATRIBUTOS = set("align alt border color colspan height href open rowspan src style title width".split())
 CALLOUTS = {}
 for _nombres, _icono, _color in [
-        ("note", "✎", "#539bf5"), ("abstract summary tldr", "☰", "#39c5cf"), ("info", "ℹ", "#539bf5"),
-        ("todo", "☑", "#539bf5"), ("tip hint important", "🔥", "#39c5cf"), ("success check done", "✔", "#57ab5a"),
-        ("question help faq", "?", "#e3b341"), ("warning caution attention", "⚠", "#f0883e"),
-        ("failure fail missing", "✘", "#e5534b"), ("danger error", "⚡", "#e5534b"), ("bug", "🐞", "#e5534b"),
-        ("example", "☷", "#986ee2"), ("quote cite", "❝", "#8b949e")]:
+    ("note", "✎", "#539bf5"),
+    ("abstract summary tldr", "☰", "#39c5cf"),
+    ("info", "ℹ", "#539bf5"),
+    ("todo", "☑", "#539bf5"),
+    ("tip hint important", "🔥", "#39c5cf"),
+    ("success check done", "✔", "#57ab5a"),
+    ("question help faq", "?", "#e3b341"),
+    ("warning caution attention", "⚠", "#f0883e"),
+    ("failure fail missing", "✘", "#e5534b"),
+    ("danger error", "⚡", "#e5534b"),
+    ("bug", "🐞", "#e5534b"),
+    ("example", "☷", "#986ee2"),
+    ("quote cite", "❝", "#8b949e"),
+]:
     for _n in _nombres.split():
         CALLOUTS[_n] = (_icono, _color)
 
@@ -147,7 +158,7 @@ def seccion(lineas, ancla):
                 a = k
                 while a > 0 and lineas[a - 1][1].strip() and not RE_ITEM.match(lineas[a][1]):
                     a -= 1
-                return lineas[a:k + 1]
+                return lineas[a : k + 1]
         return []
     objetivo = _slug(ancla)
     for k, (_, s) in enumerate(lineas):
@@ -165,8 +176,21 @@ def seccion(lineas, ancla):
 
 def momento(formato, t):
     """Fechas con el formato de Obsidian (moment.js): YYYY-MM-DD, HH:mm, dddd…"""
-    tokens = {"YYYY": "%Y", "YY": "%y", "MMMM": "%B", "MMM": "%b", "MM": "%m", "DD": "%d", "dddd": "%A",
-              "ddd": "%a", "HH": "%H", "hh": "%I", "mm": "%M", "ss": "%S", "A": "%p"}
+    tokens = {
+        "YYYY": "%Y",
+        "YY": "%y",
+        "MMMM": "%B",
+        "MMM": "%b",
+        "MM": "%m",
+        "DD": "%d",
+        "dddd": "%A",
+        "ddd": "%a",
+        "HH": "%H",
+        "hh": "%I",
+        "mm": "%M",
+        "ss": "%S",
+        "A": "%p",
+    }
     partes = re.split(r"(YYYY|YY|MMMM|MMM|MM|M|DD|D|dddd|ddd|HH|H|hh|mm|ss|A)", formato)
     salida = []
     for p in partes:

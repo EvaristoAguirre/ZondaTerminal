@@ -1,4 +1,5 @@
 """Leer y escribir texto sin cambiar los saltos de línea ni dejar archivos a medias."""
+
 import os
 import shutil
 

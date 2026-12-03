@@ -1,6 +1,7 @@
 import json
 
-from orquesta import config, divisiones as d, revision
+from orquesta import config, revision
+from orquesta import divisiones as d
 
 
 class P:
@@ -15,7 +16,7 @@ def test_divisiones_ida_y_vuelta():
     por_id = {"a": a, "b": b, "c": c, "d": P("d")}
     rearmado = d.deserializar(json.loads(json.dumps(datos)), por_id)
     assert [x.id for x in d.hojas(rearmado)] == ["a", "b", "c"]
-    assert list(por_id) == ["d"]                         # el que no estaba en el árbol queda afuera
+    assert list(por_id) == ["d"]  # el que no estaba en el árbol queda afuera
     assert d.deserializar({"division": "h", "a": {"panel": "zz"}, "b": {"panel": "a"}}, {"a": a}) is None
 
 
@@ -39,7 +40,7 @@ def test_json_se_escribe_entero(tmp_path):
     config.escribir_json(ruta, {"ñ": 1})
     assert config.leer_json(ruta, None) == {"ñ": 1}
     assert config.leer_json(tmp_path / "no-existe.json", {"defecto": True}) == {"defecto": True}
-    assert not list(ruta.parent.glob(".*tmp"))           # no quedan temporales
+    assert not list(ruta.parent.glob(".*tmp"))  # no quedan temporales
 
 
 def test_la_carpeta_de_datos_de_las_pruebas_no_es_la_real():

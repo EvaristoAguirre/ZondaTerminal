@@ -1,11 +1,11 @@
 """Lo que se toma de tu instalación de Obsidian: vaults y librerías (Mermaid, Prism)."""
+
 import json
 import os
 import struct
 from pathlib import Path
 
 from orquesta.config import HOME, leer_json
-
 
 # ---------------------------------------------------------------------------
 # La aplicación
@@ -31,8 +31,14 @@ def bibliotecas_obsidian():
     """Mermaid (diagramas) y Prism (colores del código) vienen dentro de Obsidian: se copian una vez a ~/.cache."""
     destino = CACHE / "obsidian"
     candidatos = list(OBSIDIAN_CONFIG.glob("obsidian-*.asar")) + [
-        Path(p) for p in ("/opt/Obsidian/resources/obsidian.asar", "/usr/lib/obsidian/resources/obsidian.asar",
-                          "/usr/share/obsidian/resources/obsidian.asar", "/snap/obsidian/current/resources/obsidian.asar")]
+        Path(p)
+        for p in (
+            "/opt/Obsidian/resources/obsidian.asar",
+            "/usr/lib/obsidian/resources/obsidian.asar",
+            "/usr/share/obsidian/resources/obsidian.asar",
+            "/snap/obsidian/current/resources/obsidian.asar",
+        )
+    ]
     # Las actualizaciones de Obsidian no siempre traen todo (la 1.15 ya no trae mermaid aparte):
     # cada biblioteca sale del paquete más nuevo que la tenga.
     candidatos = sorted((c for c in candidatos if c.is_file()), key=lambda c: c.stat().st_mtime, reverse=True)

@@ -14,8 +14,8 @@ def mensaje_revision(comentarios):
     for i, c in enumerate(comentarios, 1):
         partes.append(f"{i}. {referencia(c)}")
         if c.get("codigo"):
-            partes += ["   ```"] + [f"   {l}" for l in c["codigo"]] + ["   ```"]
-        for j, l in enumerate(c["texto"].splitlines()):
-            partes.append(f"   → {l}" if j == 0 else f"     {l}")
+            partes += ["   ```"] + [f"   {linea}" for linea in c["codigo"]] + ["   ```"]
+        for j, linea in enumerate(c["texto"].splitlines()):
+            partes.append(f"   → {linea}" if j == 0 else f"     {linea}")
         partes.append("")
     return "\n".join(partes).rstrip()

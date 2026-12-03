@@ -1,4 +1,5 @@
 """El explorador: árbol de archivos con los colores de git, íconos, carpetas, y la pestaña Git."""
+
 import os
 import sys
 

@@ -1,18 +1,30 @@
 """La vista Cambios: diff, comentarios, commit y resolver conflictos."""
+
 import os
 import re
 import subprocess
 import threading
 from pathlib import Path
 
-from orquesta.ui.gtk import GLib, Gdk, Gtk, Pango
 from orquesta.agentes import nombre_agente, pedido_agente, ruta_agente
 from orquesta.archivos import escribir_texto, leer_texto
 from orquesta.colores import COLORES_ESTADO, tono
 from orquesta.conflictos import partes_conflicto, unir_partes
-from orquesta.git import ErrorGit, NOMBRES_ESTADO, OPERACIONES, en_conflicto, estado_index, git, git_ok, operacion_git, parsear_cambios, salida_de
+from orquesta.git import (
+    NOMBRES_ESTADO,
+    OPERACIONES,
+    ErrorGit,
+    en_conflicto,
+    estado_index,
+    git,
+    git_ok,
+    operacion_git,
+    parsear_cambios,
+    salida_de,
+)
 from orquesta.revision import mensaje_revision, referencia
 from orquesta.textos import plural
+from orquesta.ui.gtk import Gdk, GLib, Gtk, Pango
 from orquesta.ui.iconos import imagen_archivo
 from orquesta.ui.selector_ramas import SelectorRamas
 from orquesta.ui.tema import etiqueta_color
@@ -25,10 +37,10 @@ class Revisor:
         self.p = proyecto
         self.app = proyecto.app
         self.ref = "HEAD"
-        self.indice = {}         # estado de git status de cada archivo con cambios sin commitear
-        self.archivo = None      # ruta del archivo que se está viendo
-        self.lineas = []         # por cada línea del diff: (archivo, nro_viejo, nro_nuevo, signo, texto) o None
-        self.op, self.conflictos = None, set()   # merge/cherry-pick/… a medias y los archivos que chocan
+        self.indice = {}  # estado de git status de cada archivo con cambios sin commitear
+        self.archivo = None  # ruta del archivo que se está viendo
+        self.lineas = []  # por cada línea del diff: (archivo, nro_viejo, nro_nuevo, signo, texto) o None
+        self.op, self.conflictos = None, set()  # merge/cherry-pick/… a medias y los archivos que chocan
         self._crear_widgets()
         self.nombrar_agente()
 
@@ -38,8 +50,9 @@ class Revisor:
         self.btn_enviar.set_label(f"Enviar a {nombre}")
         self.btn_claude.set_label(f"✨ Mensaje con {nombre}")
         quien = {"claude": "Claude (Haiku)", "codex": "Codex", "gemini": "Gemini (Flash)"}[self.p.agente]
-        self.btn_claude.set_tooltip_text(f"{quien} escribe el mensaje mirando los cambios marcados.\n"
-                                         "Lo puedes corregir antes de confirmar. Gasta muy poco.")
+        self.btn_claude.set_tooltip_text(
+            f"{quien} escribe el mensaje mirando los cambios marcados.\nLo puedes corregir antes de confirmar. Gasta muy poco."
+        )
 
     def _crear_widgets(self):
         self.paned = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL)
@@ -69,19 +82,29 @@ class Revisor:
         barra.get_style_context().add_class("barra-proyecto")
         self.lbl_archivo = Gtk.Label(xalign=0)
         self.lbl_archivo.set_ellipsize(Pango.EllipsizeMode.START)
-        self.lbl_ayuda = Gtk.Label(label="Selecciona líneas y pulsa Comentar (o doble clic)", xalign=1,
-                                   ellipsize=Pango.EllipsizeMode.END)
+        self.lbl_ayuda = Gtk.Label(
+            label="Selecciona líneas y pulsa Comentar (o doble clic)", xalign=1, ellipsize=Pango.EllipsizeMode.END
+        )
         self.lbl_ayuda.get_style_context().add_class("info-git")
-        comentar = Gtk.Button(label="Comentar", image=Gtk.Image.new_from_icon_name("document-edit-symbolic", Gtk.IconSize.BUTTON),
-                              always_show_image=True, tooltip_text="Comentar las líneas seleccionadas (Enter)")
+        comentar = Gtk.Button(
+            label="Comentar",
+            image=Gtk.Image.new_from_icon_name("document-edit-symbolic", Gtk.IconSize.BUTTON),
+            always_show_image=True,
+            tooltip_text="Comentar las líneas seleccionadas (Enter)",
+        )
         comentar.connect("clicked", lambda *_: self.comentar())
         self.btn_comentar = comentar
         # Para un archivo en conflicto: quedarse con una versión entera, o marcarlo resuelto
         self.caja_resolver = Gtk.Box(spacing=4)
-        for texto, fn, ayuda in (("◀ Todo lo de acá", lambda *_: self._todo("ours"), "Queda tu versión del archivo entera"),
-                                 ("Todo lo que llega ▶", lambda *_: self._todo("theirs"), "Queda la versión que llega, entera"),
-                                 ("Marcar resuelto", lambda *_: self._marcar_resuelto(),
-                                  "Ya quedó como quieres (por ejemplo, lo arreglaste en tu editor): git add")):
+        for texto, fn, ayuda in (
+            ("◀ Todo lo de acá", lambda *_: self._todo("ours"), "Queda tu versión del archivo entera"),
+            ("Todo lo que llega ▶", lambda *_: self._todo("theirs"), "Queda la versión que llega, entera"),
+            (
+                "Marcar resuelto",
+                lambda *_: self._marcar_resuelto(),
+                "Ya quedó como quieres (por ejemplo, lo arreglaste en tu editor): git add",
+            ),
+        ):
             b = Gtk.Button(label=texto, tooltip_text=ayuda)
             b.connect("clicked", fn)
             self.caja_resolver.pack_start(b, False, False, 0)
@@ -95,8 +118,15 @@ class Revisor:
         barra.pack_end(self.caja_resolver, False, False, 0)
         barra.pack_end(self.lbl_ayuda, False, False, 6)
 
-        self.vista = Gtk.TextView(editable=False, cursor_visible=True, monospace=True, wrap_mode=Gtk.WrapMode.NONE,
-                                  left_margin=4, top_margin=4, bottom_margin=4)
+        self.vista = Gtk.TextView(
+            editable=False,
+            cursor_visible=True,
+            monospace=True,
+            wrap_mode=Gtk.WrapMode.NONE,
+            left_margin=4,
+            top_margin=4,
+            bottom_margin=4,
+        )
         self.vista.connect("key-press-event", self._tecla)
         self.vista.connect("button-press-event", self._click)
         buf = self.vista.get_buffer()
@@ -117,8 +147,11 @@ class Revisor:
         cab = Gtk.Box(spacing=6, margin=6)
         self.lbl_comentarios = Gtk.Label(xalign=0, margin_start=4)
         enviar = self.btn_enviar = Gtk.Button(
-            label="Enviar", image=Gtk.Image.new_from_icon_name("mail-send-symbolic", Gtk.IconSize.BUTTON),
-            always_show_image=True, tooltip_text="Le pega los comentarios al agente de este proyecto y los envía")
+            label="Enviar",
+            image=Gtk.Image.new_from_icon_name("mail-send-symbolic", Gtk.IconSize.BUTTON),
+            always_show_image=True,
+            tooltip_text="Le pega los comentarios al agente de este proyecto y los envía",
+        )
         enviar.get_style_context().add_class("suggested-action")
         enviar.connect("clicked", lambda *_: self.enviar())
         descartar = Gtk.Button(label="Descartar")
@@ -145,9 +178,11 @@ class Revisor:
         self.aviso_conflicto = Gtk.Box(spacing=8)
         self.aviso_conflicto.get_style_context().add_class("aviso-conflicto")
         self.lbl_conflicto = Gtk.Label(xalign=0, wrap=True)
-        self.btn_conflicto_agente = Gtk.Button(label="✨ Que lo resuelva el agente",
-                                               tooltip_text="Le pide al agente del proyecto que resuelva los conflictos "
-                                                            "y los marque como resueltos (sin hacer commit)")
+        self.btn_conflicto_agente = Gtk.Button(
+            label="✨ Que lo resuelva el agente",
+            tooltip_text="Le pide al agente del proyecto que resuelva los conflictos "
+            "y los marque como resueltos (sin hacer commit)",
+        )
         self.btn_conflicto_agente.connect("clicked", lambda *_: self._resolver_con_agente())
         self.btn_terminar = Gtk.Button(label="Terminar")
         self.btn_terminar.get_style_context().add_class("suggested-action")
@@ -172,7 +207,9 @@ class Revisor:
         self.selector = SelectorRamas(self.p, ancho=14)
         self.btn_pull = Gtk.Button(label="↓ Pull", tooltip_text="Traer los cambios nuevos de la rama remota")
         self.btn_push = Gtk.Button(label="↑ Push", tooltip_text="Subir tus commits a la rama remota")
-        self.btn_fetch = Gtk.Button(label="Fetch", tooltip_text="Consultar si hay cambios nuevos en el remoto (sin tocar tu carpeta)")
+        self.btn_fetch = Gtk.Button(
+            label="Fetch", tooltip_text="Consultar si hay cambios nuevos en el remoto (sin tocar tu carpeta)"
+        )
         self.btn_pull.connect("clicked", lambda *_: self._sincronizar(self.p.git_pull))
         self.btn_push.connect("clicked", lambda *_: self._sincronizar(self.p.git_push))
         self.btn_fetch.connect("clicked", lambda *_: self._sincronizar(self.p.git_fetch))
@@ -180,17 +217,26 @@ class Revisor:
         for b in (self.btn_fetch, self.btn_push, self.btn_pull):
             sync.pack_end(b, False, False, 0)
 
-        self.mensaje = Gtk.TextView(wrap_mode=Gtk.WrapMode.WORD_CHAR, top_margin=6, bottom_margin=6,
-                                    left_margin=6, right_margin=6, accepts_tab=False)
+        self.mensaje = Gtk.TextView(
+            wrap_mode=Gtk.WrapMode.WORD_CHAR, top_margin=6, bottom_margin=6, left_margin=6, right_margin=6, accepts_tab=False
+        )
         self.mensaje.connect("key-press-event", self._tecla_mensaje)
-        marco = Gtk.ScrolledWindow(min_content_height=70, max_content_height=160, propagate_natural_height=True,
-                                   hscrollbar_policy=Gtk.PolicyType.NEVER)
+        marco = Gtk.ScrolledWindow(
+            min_content_height=70, max_content_height=160, propagate_natural_height=True, hscrollbar_policy=Gtk.PolicyType.NEVER
+        )
         marco.add(self.mensaje)
         marco.set_shadow_type(Gtk.ShadowType.IN)
         capa = Gtk.Overlay()
         capa.add(marco)
-        pista = Gtk.Label(label="Mensaje del commit  (Ctrl+Enter para confirmar)", xalign=0, yalign=0,
-                          margin_start=9, margin_top=7, halign=Gtk.Align.START, valign=Gtk.Align.START)
+        pista = Gtk.Label(
+            label="Mensaje del commit  (Ctrl+Enter para confirmar)",
+            xalign=0,
+            yalign=0,
+            margin_start=9,
+            margin_top=7,
+            halign=Gtk.Align.START,
+            valign=Gtk.Align.START,
+        )
         pista.get_style_context().add_class("info-git")
         capa.add_overlay(pista)
         capa.set_overlay_pass_through(pista, True)
@@ -253,8 +299,11 @@ class Revisor:
         if not e:
             return
         self.selector.actualizar()
-        self.btn_push.set_tooltip_text(f"Subir tus commits a {e['upstream']}" if e["upstream"]
-                                       else "Esta rama todavía no está publicada: la sube al remoto y la deja vinculada")
+        self.btn_push.set_tooltip_text(
+            f"Subir tus commits a {e['upstream']}"
+            if e["upstream"]
+            else "Esta rama todavía no está publicada: la sube al remoto y la deja vinculada"
+        )
         self.btn_pull.set_label(f"↓ Pull {e['atras']}" if e["atras"] else "↓ Pull")
         if e["upstream"]:
             self.btn_push.set_label(f"↑ Push {e['adelante']}" if e["adelante"] else "↑ Push")
@@ -277,7 +326,7 @@ class Revisor:
 
     # --- marcar archivos para el commit (git add / git restore --staged) ---
     def _estado_de(self, ruta):
-        """"marcado", "parcial", "sin marcar" o None si no tiene cambios sin commitear."""
+        """ "marcado", "parcial", "sin marcar" o None si no tiene cambios sin commitear."""
         xy = self.indice.get(ruta)
         if not xy:
             return None
@@ -290,8 +339,13 @@ class Revisor:
         chk.set_inconsistent(estado == "parcial")
         chk.set_active(estado == "marcado")
         chk.handler_unblock(chk.id_toggled)
-        chk.set_tooltip_text({"marcado": "Va en el próximo commit", "parcial": "Una parte va en el próximo commit",
-                              "sin marcar": "No va en el próximo commit"}[estado])
+        chk.set_tooltip_text(
+            {
+                "marcado": "Va en el próximo commit",
+                "parcial": "Una parte va en el próximo commit",
+                "sin marcar": "No va en el próximo commit",
+            }[estado]
+        )
 
     def _marcar(self, chk, a):
         incluir = chk.get_active() or chk.get_inconsistent()
@@ -304,7 +358,7 @@ class Revisor:
                 try:
                     git(raiz, "restore", "--staged", "--", *rutas)
                 except ErrorGit:
-                    git(raiz, "rm", "--cached", "-q", "--", *rutas)   # repo sin commits todavía
+                    git(raiz, "rm", "--cached", "-q", "--", *rutas)  # repo sin commits todavía
         except ErrorGit as e:
             self.app.aviso("No se pudo cambiar el archivo en el commit", str(e))
         self.refrescar_marcas()
@@ -352,8 +406,12 @@ class Revisor:
             if not self.indice:
                 self.lbl_resultado.set_text("No hay cambios sin commitear.")
                 return
-            if not self.app.confirmar("No marcaste ningún archivo", f"¿Incluir los {plural(len(self.indice), 'archivo')} con cambios en este commit?",
-                                      "Incluir todo y commitear", destructivo=False):
+            if not self.app.confirmar(
+                "No marcaste ningún archivo",
+                f"¿Incluir los {plural(len(self.indice), 'archivo')} con cambios en este commit?",
+                "Incluir todo y commitear",
+                destructivo=False,
+            ):
                 return
             git_ok(raiz, "add", "-A")
         self._ocupado(True, "Haciendo el commit…")
@@ -390,11 +448,13 @@ class Revisor:
             self.lbl_resultado.set_text("No hay cambios para describir.")
             return
         estilo = salida_de(["git", "-C", raiz, "log", "--no-merges", "-n", "15", "--format=%s"])
-        prompt = ("Escribe el mensaje de commit para estos cambios de git. Imita el estilo de los commits anteriores del "
-                  "repositorio (idioma, prefijos como feat/fix/chore con su alcance entre paréntesis, largo). "
-                  "Responde SOLO con el mensaje, sin comillas, sin bloques de código y sin explicaciones. "
-                  "Primera línea de menos de 72 caracteres; si hace falta, una línea en blanco y un cuerpo breve.\n\n"
-                  f"Commits anteriores:\n{estilo or '(todavía no hay)'}\n\nCambios ({cuales}):\n{diff[:60000]}")
+        prompt = (
+            "Escribe el mensaje de commit para estos cambios de git. Imita el estilo de los commits anteriores del "
+            "repositorio (idioma, prefijos como feat/fix/chore con su alcance entre paréntesis, largo). "
+            "Responde SOLO con el mensaje, sin comillas, sin bloques de código y sin explicaciones. "
+            "Primera línea de menos de 72 caracteres; si hace falta, una línea en blanco y un cuerpo breve.\n\n"
+            f"Commits anteriores:\n{estilo or '(todavía no hay)'}\n\nCambios ({cuales}):\n{diff[:60000]}"
+        )
         agente = self.p.agente
         nombre = nombre_agente(agente)
         if not ruta_agente(agente, refrescar=True):
@@ -453,14 +513,18 @@ class Revisor:
         self.lista.show_all()
         mas = sum(int(a["mas"]) for a in archivos if a["mas"].isdigit())
         menos = sum(int(a["menos"]) for a in archivos if a["menos"].isdigit())
-        self.lbl_total.set_markup(f"<b>{plural(len(archivos), 'archivo')}</b>  <span foreground='{tono('#a6e3a1')}'>+{mas}</span> "
-                                  f"<span foreground='{tono('#f38ba8')}'>−{menos}</span>" if archivos else "<b>Sin cambios</b>")
+        self.lbl_total.set_markup(
+            f"<b>{plural(len(archivos), 'archivo')}</b>  <span foreground='{tono('#a6e3a1')}'>+{mas}</span> "
+            f"<span foreground='{tono('#f38ba8')}'>−{menos}</span>"
+            if archivos
+            else "<b>Sin cambios</b>"
+        )
         self.lbl_total.set_tooltip_text(f"Cambios {self.describir()}")
         if not archivos:
             self.archivo = None
             self._mensaje(f"No hay cambios {self.describir()}.")
         else:
-            self.lista.select_row(elegida or self.lista.get_row_at_index(0))   # filas nuevas: siempre relee el diff
+            self.lista.select_row(elegida or self.lista.get_row_at_index(0))  # filas nuevas: siempre relee el diff
         self.refrescar_marcas()
         self.actualizar_sync()
         self.refrescar_comentarios()
@@ -473,12 +537,14 @@ class Revisor:
         self._suave_en_curso = True
         p = self.p
 
-        def leer():   # en un hilo: son 4 comandos de git y no hace falta trabar la ventana
+        def leer():  # en un hilo: son 4 comandos de git y no hace falta trabar la ventana
             ref = (git_ok(raiz, "merge-base", p.base, "HEAD") or p.base) if p.padre else "HEAD"
-            firma = (salida_de(["git", "-C", raiz, "diff", "--numstat", "-z", "-M", ref]),
-                     salida_de(["git", "-C", raiz, "diff", "--name-status", "-z", "-M", ref]),
-                     salida_de(["git", "-C", raiz, "ls-files", "--others", "--exclude-standard", "-z"]),
-                     tuple(sorted(estado_index(raiz).items())))
+            firma = (
+                salida_de(["git", "-C", raiz, "diff", "--numstat", "-z", "-M", ref]),
+                salida_de(["git", "-C", raiz, "diff", "--name-status", "-z", "-M", ref]),
+                salida_de(["git", "-C", raiz, "ls-files", "--others", "--exclude-standard", "-z"]),
+                tuple(sorted(estado_index(raiz).items())),
+            )
             GLib.idle_add(aplicar, tuple(f.strip() if isinstance(f, str) else f for f in firma), p.estado_remoto())
 
         def aplicar(firma, remoto):
@@ -502,8 +568,10 @@ class Revisor:
             estado.set_markup(f"<b><span foreground='{tono('#e5534b')}'>⚠</span></b>")
             fila.set_tooltip_text(f"{a['ruta']}: en conflicto. Elige qué queda.")
         else:
-            estado.set_markup(f"<tt><b><span foreground='{tono(COLORES_ESTADO.get(a['estado'], '#cdd6f4'))}'>"
-                              f"{'N' if a['estado'] == '?' else a['estado']}</span></b></tt>")
+            estado.set_markup(
+                f"<tt><b><span foreground='{tono(COLORES_ESTADO.get(a['estado'], '#cdd6f4'))}'>"
+                f"{'N' if a['estado'] == '?' else a['estado']}</span></b></tt>"
+            )
         textos = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         carpeta, nombre = os.path.split(a["ruta"])
         lbl = Gtk.Label(label=nombre, xalign=0)
@@ -518,8 +586,10 @@ class Revisor:
         if a["mas"] == "-":
             cifras.set_markup("<small>binario</small>")
         else:
-            cifras.set_markup(f"<small><span foreground='{tono('#a6e3a1')}'>+{a['mas']}</span> "
-                              f"<span foreground='{tono('#f38ba8')}'>−{a['menos']}</span></small>")
+            cifras.set_markup(
+                f"<small><span foreground='{tono('#a6e3a1')}'>+{a['mas']}</span> "
+                f"<span foreground='{tono('#f38ba8')}'>−{a['menos']}</span></small>"
+            )
         marca = self._estado_de(a["ruta"])
         if marca:
             chk = Gtk.CheckButton()
@@ -568,13 +638,18 @@ class Revisor:
         n = len(self.conflictos)
         if self.op:
             nombre, articulo = OPERACIONES[self.op]
-            texto = f"<b>⚠ {nombre} a medias</b> — " + (f"{plural(n, 'archivo')} en conflicto (marcados con ⚠): elige qué queda."
-                                                         if n else "ya no quedan conflictos: puedes terminar.")
+            texto = f"<b>⚠ {nombre} a medias</b> — " + (
+                f"{plural(n, 'archivo')} en conflicto (marcados con ⚠): elige qué queda."
+                if n
+                else "ya no quedan conflictos: puedes terminar."
+            )
         else:
-            texto = (f"<b>⚠ {plural(n, 'archivo')} en conflicto</b> — chocó al recuperar algo guardado aparte. "
-                     "Elige qué queda en cada uno.")
+            texto = (
+                f"<b>⚠ {plural(n, 'archivo')} en conflicto</b> — chocó al recuperar algo guardado aparte. "
+                "Elige qué queda en cada uno."
+            )
         self.lbl_conflicto.set_markup(texto)
-        self.aviso_conflicto.show()          # tiene no_show_all: show_all() no lo prende
+        self.aviso_conflicto.show()  # tiene no_show_all: show_all() no lo prende
         for hijo in self.aviso_conflicto.get_children():
             hijo.show_all()
         self.btn_conflicto_agente.set_label(f"✨ Que lo resuelva {nombre_agente(self.p.agente)}")
@@ -584,8 +659,9 @@ class Revisor:
         if self.op:
             self.btn_terminar.set_label(f"Terminar {OPERACIONES[self.op][1]}")
             self.btn_terminar.set_sensitive(not n)
-            self.btn_terminar.set_tooltip_text("Primero resuelve los archivos marcados con ⚠" if n else
-                                               "Crea el commit y deja todo listo")
+            self.btn_terminar.set_tooltip_text(
+                "Primero resuelve los archivos marcados con ⚠" if n else "Crea el commit y deja todo listo"
+            )
             self.btn_abortar.set_label(f"Cancelar {OPERACIONES[self.op][1]}")
 
     def _modo_conflicto(self, activo):
@@ -612,8 +688,10 @@ class Revisor:
         partes = partes_conflicto(texto) if texto is not None else []
         bloques = [i for i, p in enumerate(partes) if isinstance(p, dict)]
         esc = GLib.markup_escape_text
-        self.lbl_archivo.set_markup(f"<b>{esc(ruta)}</b>  <small>en conflicto · "
-                                    f"{plural(len(bloques), 'parte') + ' para elegir' if bloques else 'sin marcas'}</small>")
+        self.lbl_archivo.set_markup(
+            f"<b>{esc(ruta)}</b>  <small>en conflicto · "
+            f"{plural(len(bloques), 'parte') + ' para elegir' if bloques else 'sin marcas'}</small>"
+        )
 
         def poner(t, tag=None):
             if tag:
@@ -625,8 +703,11 @@ class Revisor:
             xy = self.indice.get(ruta, "UU")
             if "D" in xy:
                 quien = "lo borraron en lo que llega" if xy[1] == "D" else "lo borraste acá"
-                poner(f"\n  Este archivo {quien}, y del otro lado lo cambiaron.\n"
-                      "  Elige arriba: «Todo lo de acá» o «Todo lo que llega» (si uno de los lados lo borró, queda borrado).\n", "info")
+                poner(
+                    f"\n  Este archivo {quien}, y del otro lado lo cambiaron.\n"
+                    "  Elige arriba: «Todo lo de acá» o «Todo lo que llega» (si uno de los lados lo borró, queda borrado).\n",
+                    "info",
+                )
             elif texto is None:
                 poner("\n  No se puede leer el archivo (¿es binario?). Elige arriba qué versión queda.\n", "info")
             else:
@@ -644,9 +725,11 @@ class Revisor:
             caja = Gtk.Box(spacing=6, margin_top=4, margin_bottom=4)
             caja.get_style_context().add_class("bloque-conflicto")
             caja.pack_start(Gtk.Label(label=f"Conflicto {numero} de {len(bloques)}:"), False, False, 0)
-            for etiqueta, eleccion, ayuda in (("◀ Lo de acá", "aca", f"Queda lo de «{p['nombre_aca'] or 'acá'}»"),
-                                              ("Lo que llega ▶", "llega", f"Queda lo de «{p['nombre_llega'] or 'lo que llega'}»"),
-                                              ("Ambos", "ambos", "Primero lo de acá y debajo lo que llega")):
+            for etiqueta, eleccion, ayuda in (
+                ("◀ Lo de acá", "aca", f"Queda lo de «{p['nombre_aca'] or 'acá'}»"),
+                ("Lo que llega ▶", "llega", f"Queda lo de «{p['nombre_llega'] or 'lo que llega'}»"),
+                ("Ambos", "ambos", "Primero lo de acá y debajo lo que llega"),
+            ):
                 b = Gtk.Button(label=etiqueta, tooltip_text=ayuda)
                 b.connect("clicked", lambda _b, i=i, e=eleccion: self._elegir_bloque(ruta, i, e))
                 caja.pack_start(b, False, False, 0)
@@ -671,13 +754,13 @@ class Revisor:
         except OSError as e:
             return self.app.aviso("No se pudo leer el archivo", str(e))
         if indice >= len(partes) or not isinstance(partes[indice], dict):
-            return self._mostrar_conflicto(ruta)     # cambió afuera: se vuelve a mostrar como está
+            return self._mostrar_conflicto(ruta)  # cambió afuera: se vuelve a mostrar como está
         b = partes[indice]
         partes[indice] = b["aca"] if eleccion == "aca" else b["llega"] if eleccion == "llega" else b["aca"] + b["llega"]
         escribir_texto(completa, unir_partes(partes))
         if any(isinstance(p, dict) for p in partes):
             return self._mostrar_conflicto(ruta)
-        git_ok(raiz, "add", "--", ruta)              # no quedan marcas: resuelto
+        git_ok(raiz, "add", "--", ruta)  # no quedan marcas: resuelto
         self.actualizar()
 
     def _todo(self, lado):
@@ -706,9 +789,11 @@ class Revisor:
             quedan = os.path.isfile(completa) and any(isinstance(p, dict) for p in partes_conflicto(leer_texto(completa)))
         except OSError:
             quedan = False
-        if quedan and not self.app.confirmar("Todavía tiene marcas de conflicto",
-                                             "Quedan partes con <<<<<<< y >>>>>>>. ¿Marcarlo como resuelto igual?",
-                                             "Marcar igual"):
+        if quedan and not self.app.confirmar(
+            "Todavía tiene marcas de conflicto",
+            "Quedan partes con <<<<<<< y >>>>>>>. ¿Marcarlo como resuelto igual?",
+            "Marcar igual",
+        ):
             return
         git_ok(raiz, "add", "--", ruta) if os.path.exists(completa) else git_ok(raiz, "rm", "-q", "--", ruta)
         self.actualizar()
@@ -717,8 +802,12 @@ class Revisor:
         op, raiz = self.op, self.raiz()
         if not op:
             return
-        argv = {"merge": ["git", "commit", "--no-edit"], "cherry-pick": ["git", "cherry-pick", "--continue"],
-                "revert": ["git", "revert", "--continue"], "rebase": ["git", "rebase", "--continue"]}[op]
+        argv = {
+            "merge": ["git", "commit", "--no-edit"],
+            "cherry-pick": ["git", "cherry-pick", "--continue"],
+            "revert": ["git", "revert", "--continue"],
+            "rebase": ["git", "rebase", "--continue"],
+        }[op]
 
         def fin(ok, salida):
             if not ok:
@@ -730,9 +819,11 @@ class Revisor:
 
     def _abortar(self):
         op, raiz = self.op, self.raiz()
-        if not op or not self.app.confirmar(f"¿Cancelar {OPERACIONES[op][1]}?",
-                                            "Todo vuelve a como estaba antes de empezar; se pierde lo que ya resolviste.",
-                                            f"Cancelar {OPERACIONES[op][1]}"):
+        if not op or not self.app.confirmar(
+            f"¿Cancelar {OPERACIONES[op][1]}?",
+            "Todo vuelve a como estaba antes de empezar; se pierde lo que ya resolviste.",
+            f"Cancelar {OPERACIONES[op][1]}",
+        ):
             return
         git_ok(raiz, op, "--abort")
         self.app.rama_cambiada(self.p)
@@ -740,14 +831,16 @@ class Revisor:
 
     def _resolver_con_agente(self):
         archivos = sorted(self.conflictos)
-        que = {"merge": "una fusión (merge)", "cherry-pick": "un cherry-pick", "revert": "un revert",
-               "rebase": "un rebase"}.get(self.op, "algo recuperado de git stash")
+        que = {"merge": "una fusión (merge)", "cherry-pick": "un cherry-pick", "revert": "un revert", "rebase": "un rebase"}.get(
+            self.op, "algo recuperado de git stash"
+        )
         self.p.enviar_al_agente(
             f"En este repositorio quedó {que} a medias con conflictos en estos archivos:\n"
             + "\n".join(f"- {a}" for a in archivos)
             + "\n\nResuélvelos: en cada archivo decide qué queda de cada lado (conserva la intención de los dos cuando "
-              "se pueda) y quita las marcas <<<<<<< ======= >>>>>>>. Después márcalos como resueltos con git add. "
-              "No hagas commit ni canceles la operación: cuéntame qué decidiste en cada uno y yo la termino desde Orquesta.")
+            "se pueda) y quita las marcas <<<<<<< ======= >>>>>>>. Después márcalos como resueltos con git add. "
+            "No hagas commit ni canceles la operación: cuéntame qué decidiste en cada uno y yo la termino desde Orquesta."
+        )
 
     # --- diff ---
     def _mostrar_diff(self, a):
@@ -760,8 +853,9 @@ class Revisor:
             rutas = [a["viejo"], a["ruta"]] if a["viejo"] else [a["ruta"]]
             salida = salida_de(["git", "-C", raiz, "diff", "--no-color", "--no-ext-diff", "-M", self.ref, "--", *rutas])
         titulo = a["ruta"] if not a["viejo"] else f"{a['viejo']} → {a['ruta']}"
-        self.lbl_archivo.set_markup(f"<b>{GLib.markup_escape_text(titulo)}</b>  "
-                                    f"<small>{NOMBRES_ESTADO.get(a['estado'], '')}</small>")
+        self.lbl_archivo.set_markup(
+            f"<b>{GLib.markup_escape_text(titulo)}</b>  <small>{NOMBRES_ESTADO.get(a['estado'], '')}</small>"
+        )
         buf = self.vista.get_buffer()
         buf.set_text("")
         self.lineas = []
@@ -822,8 +916,9 @@ class Revisor:
     def _comentada(self, e):
         archivo, viejo, nuevo = e[0], e[1], e[2]
         for c in self.p.comentarios:
-            if c["archivo"] == archivo and ((nuevo is not None and nuevo in c["nuevos"]) or
-                                            (nuevo is None and viejo in c["viejos"])):
+            if c["archivo"] == archivo and (
+                (nuevo is not None and nuevo in c["nuevos"]) or (nuevo is None and viejo in c["viejos"])
+            ):
                 return True
         return False
 
@@ -865,14 +960,16 @@ class Revisor:
         l0, l1 = ini.get_line(), fin.get_line()
         if l1 > l0 and fin.starts_line():
             l1 -= 1
-        elegidas = [e for e in self.lineas[l0:l1 + 1] if e]
+        elegidas = [e for e in self.lineas[l0 : l1 + 1] if e]
         if not elegidas:
             self.lbl_ayuda.set_markup("<b>Primero selecciona líneas del diff</b>")
             return False
-        comentario = {"archivo": elegidas[0][0],
-                      "nuevos": sorted({e[2] for e in elegidas if e[2] is not None}),
-                      "viejos": sorted({e[1] for e in elegidas if e[2] is None}),
-                      "codigo": [f"{e[3]}{e[4]}" for e in elegidas][:15]}
+        comentario = {
+            "archivo": elegidas[0][0],
+            "nuevos": sorted({e[2] for e in elegidas if e[2] is not None}),
+            "viejos": sorted({e[1] for e in elegidas if e[2] is None}),
+            "codigo": [f"{e[3]}{e[4]}" for e in elegidas][:15],
+        }
         rect = self.vista.get_iter_location(ini)
         rect.x, rect.y = self.vista.buffer_to_window_coords(Gtk.TextWindowType.WIDGET, rect.x, rect.y)
         rect.y += rect.height
@@ -963,8 +1060,11 @@ class Revisor:
         self.app.sesion_cambiada()
 
     def _descartar(self):
-        if self.p.comentarios and self.app.confirmar(f"¿Descartar {plural(len(self.p.comentarios), 'comentario')}?",
-                                                     f"No se le envían a {nombre_agente(self.p.agente)}.", "Descartar"):
+        if self.p.comentarios and self.app.confirmar(
+            f"¿Descartar {plural(len(self.p.comentarios), 'comentario')}?",
+            f"No se le envían a {nombre_agente(self.p.agente)}.",
+            "Descartar",
+        ):
             self.p.comentarios.clear()
             self.refrescar_comentarios()
             self.marcar_comentadas()
@@ -976,8 +1076,11 @@ class Revisor:
                 self.lista.select_row(fila)
                 break
         for i, e in enumerate(self.lineas):
-            if e and e[0] == c["archivo"] and ((e[2] is not None and e[2] in c["nuevos"]) or
-                                               (e[2] is None and e[1] in c["viejos"])):
+            if (
+                e
+                and e[0] == c["archivo"]
+                and ((e[2] is not None and e[2] in c["nuevos"]) or (e[2] is None and e[1] in c["viejos"]))
+            ):
                 it = self.vista.get_buffer().get_iter_at_line(i)
                 self.vista.get_buffer().place_cursor(it)
                 self.vista.scroll_to_iter(it, 0.1, True, 0, 0.3)
@@ -989,7 +1092,7 @@ class Revisor:
         if not self.p.comentarios:
             return
         if not self.p.enviar_al_agente(mensaje_revision(self.p.comentarios)):
-            return   # pide un permiso o no está instalado: los comentarios quedan para después
+            return  # pide un permiso o no está instalado: los comentarios quedan para después
         self.p.comentarios.clear()
         self.refrescar_comentarios()
         self.marcar_comentadas()

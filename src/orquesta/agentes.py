@@ -1,4 +1,5 @@
 """Agentes de código (Claude Code, Codex, Gemini CLI): cómo se abren, retoman y avisan."""
+
 import os
 import re
 import shlex
@@ -10,19 +11,36 @@ from orquesta import config
 from orquesta.config import GEMINI_SETTINGS, HOME, HOOKS, escribir_json, leer_json
 from orquesta.sistema import entorno_interactivo
 
-
 EVENTOS_CLAUDE = ["SessionStart", "UserPromptSubmit", "PostToolUse", "Notification", "Stop", "SessionEnd"]
 EVENTOS_GEMINI = ["SessionStart", "BeforeAgent", "AfterAgent", "Notification", "SessionEnd"]
 # Agentes de código: cómo se llama cada uno, su comando y cómo se instala.
 AGENTES = {
-    "claude": {"nombre": "Claude", "largo": "Claude Code", "glifo": "✳", "bin": "claude",
-               "instalar": "curl -fsSL https://claude.ai/install.sh | bash", "web": "https://claude.com/claude-code"},
-    "codex": {"nombre": "Codex", "largo": "Codex CLI", "glifo": "◎", "bin": "codex",
-              "instalar": "npm install -g @openai/codex", "web": "https://developers.openai.com/codex/cli"},
-    "gemini": {"nombre": "Gemini", "largo": "Gemini CLI", "glifo": "✦", "bin": "gemini",
-               "instalar": "npm install -g @google/gemini-cli", "web": "https://geminicli.com"},
+    "claude": {
+        "nombre": "Claude",
+        "largo": "Claude Code",
+        "glifo": "✳",
+        "bin": "claude",
+        "instalar": "curl -fsSL https://claude.ai/install.sh | bash",
+        "web": "https://claude.com/claude-code",
+    },
+    "codex": {
+        "nombre": "Codex",
+        "largo": "Codex CLI",
+        "glifo": "◎",
+        "bin": "codex",
+        "instalar": "npm install -g @openai/codex",
+        "web": "https://developers.openai.com/codex/cli",
+    },
+    "gemini": {
+        "nombre": "Gemini",
+        "largo": "Gemini CLI",
+        "glifo": "✦",
+        "bin": "gemini",
+        "instalar": "npm install -g @google/gemini-cli",
+        "web": "https://geminicli.com",
+    },
 }
-AGENTE = {"defecto": "claude"}   # el de los proyectos que no eligieron otro (menú ☰ → Agente por defecto)
+AGENTE = {"defecto": "claude"}  # el de los proyectos que no eligieron otro (menú ☰ → Agente por defecto)
 GIRANDO = set("⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏⠁⠂⠄⡀⢀⠠⠐⠈")
 
 
@@ -82,6 +100,7 @@ def notify_codex_original():
     """El `notify` que tengas en ~/.codex/config.toml: Orquesta pone el suyo y le reenvía el aviso al tuyo."""
     try:
         import tomllib
+
         with open(hogar_codex() / "config.toml", "rb") as f:
             valor = tomllib.load(f).get("notify")
     except Exception:
@@ -92,8 +111,18 @@ def notify_codex_original():
 def pedido_agente(agente, prompt):
     """Un pedido de una sola vez, sin herramientas y sin guardar la conversación: (argv, texto que va por stdin)."""
     if agente == "codex":
-        return ["codex", "exec", "--skip-git-repo-check", "--ephemeral", "-s", "read-only", "--color", "never",
-                "-c", 'model_reasoning_effort="low"'], prompt
+        return [
+            "codex",
+            "exec",
+            "--skip-git-repo-check",
+            "--ephemeral",
+            "-s",
+            "read-only",
+            "--color",
+            "never",
+            "-c",
+            'model_reasoning_effort="low"',
+        ], prompt
     if agente == "gemini":
         return ["gemini", "-m", "flash", "-o", "text", "-p", "Responde a lo de arriba."], prompt
     return ["claude", "-p", "--model", "haiku", "--no-session-persistence", "--tools", "", "--strict-mcp-config"], prompt

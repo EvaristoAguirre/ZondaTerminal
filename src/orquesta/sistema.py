@@ -1,15 +1,18 @@
 """El entorno de tus terminales, los procesos de cada panel y los avisos del escritorio."""
+
 import os
 import subprocess
-
 
 SHELL = os.environ.get("SHELL") or "/bin/bash"
 
 
 def avisar(titulo, texto):
     try:
-        subprocess.Popen(["notify-send", "-a", "Orquesta", "-i", "utilities-terminal", titulo, texto],
-                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        subprocess.Popen(
+            ["notify-send", "-a", "Orquesta", "-i", "utilities-terminal", titulo, texto],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
     except OSError:
         pass
 
@@ -32,7 +35,7 @@ def procesos_de_sesion(sid):
         try:
             with open(f"/proc/{entrada}/stat") as f:
                 stat = f.read()
-            if int(stat[stat.rfind(")") + 2:].split()[3]) == sid:
+            if int(stat[stat.rfind(")") + 2 :].split()[3]) == sid:
                 pids.append(int(entrada))
         except (OSError, ValueError, IndexError):
             pass
@@ -49,8 +52,13 @@ def entorno_interactivo():
     if _ENTORNO is None:
         entorno = dict(os.environ)
         try:
-            r = subprocess.run([SHELL, "-ic", 'printf "\\n__ORQUESTA_PATH__%s\\n" "$PATH"'], capture_output=True,
-                               text=True, timeout=20, stdin=subprocess.DEVNULL)
+            r = subprocess.run(
+                [SHELL, "-ic", 'printf "\\n__ORQUESTA_PATH__%s\\n" "$PATH"'],
+                capture_output=True,
+                text=True,
+                timeout=20,
+                stdin=subprocess.DEVNULL,
+            )
             for linea in r.stdout.splitlines():
                 if linea.startswith("__ORQUESTA_PATH__") and len(linea) > 17:
                     entorno["PATH"] = linea[17:]

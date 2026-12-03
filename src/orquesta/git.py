@@ -1,14 +1,15 @@
 """Comandos de git y lectura de su estado (sin interfaz: se puede usar desde hilos)."""
+
 import os
 import re
 import subprocess
 from pathlib import Path
 
-
 NOMBRES_ESTADO = {"M": "modificado", "A": "nuevo", "?": "nuevo (sin agregar a git)", "D": "borrado", "R": "renombrado"}
 
 
 # --- git ---
+
 
 class ErrorGit(Exception):
     pass
@@ -24,7 +25,7 @@ def git(ruta, *args):
     try:
         r = subprocess.run(["git", "-C", str(ruta), *args], capture_output=True, text=True, timeout=300, env=entorno_git())
     except (OSError, subprocess.TimeoutExpired) as e:
-        raise ErrorGit(str(e))
+        raise ErrorGit(str(e)) from e
     if r.returncode:
         raise ErrorGit((r.stderr or r.stdout).strip() or f"git {args[0]} falló")
     return r.stdout.strip()
@@ -55,7 +56,7 @@ def estado_index(raiz):
         if len(entrada) < 4:
             continue
         if entrada[0] in "RC":
-            i += 1   # después viene la ruta vieja
+            i += 1  # después viene la ruta vieja
         estados[entrada[3:]] = entrada[:2]
     return estados
 
@@ -89,7 +90,7 @@ def parsear_cambios(numstat, estados, nuevos, raiz):
         if len(partes) < 3:
             break
         mas, menos, ruta = partes[0], partes[1], partes[2]
-        if ruta == "" and i + 2 < len(t):     # renombrado: la ruta vieja y la nueva vienen aparte
+        if ruta == "" and i + 2 < len(t):  # renombrado: la ruta vieja y la nueva vienen aparte
             ruta = t[i + 2]
             i += 3
         else:
@@ -97,8 +98,13 @@ def parsear_cambios(numstat, estados, nuevos, raiz):
         estado, viejo = por_ruta.get(ruta, ("M", None))
         archivos[ruta] = {"ruta": ruta, "estado": estado, "viejo": viejo, "mas": mas, "menos": menos}
     for ruta in filter(None, nuevos.split("\0")):
-        archivos[ruta] = {"ruta": ruta, "estado": "?", "viejo": None,
-                          "mas": contar_lineas(os.path.join(raiz, ruta)), "menos": "0"}
+        archivos[ruta] = {
+            "ruta": ruta,
+            "estado": "?",
+            "viejo": None,
+            "mas": contar_lineas(os.path.join(raiz, ruta)),
+            "menos": "0",
+        }
     return sorted(archivos.values(), key=lambda a: a["ruta"])
 
 
@@ -107,10 +113,20 @@ def parsear_cambios(numstat, estados, nuevos, raiz):
 # se le mandan al agente del proyecto.
 # ---------------------------------------------------------------------------
 
-OPERACIONES = {"merge": ("Fusión", "la fusión"), "cherry-pick": ("Cherry-pick", "el cherry-pick"),
-               "revert": ("Revert", "el revert"), "rebase": ("Rebase", "el rebase")}
-QUE_HACE = {"merge": "La fusión", "cherry-pick": "El cherry-pick", "revert": "El revert", "stash": "Recuperar lo guardado",
-            "pull": "El pull", "rebase": "El rebase"}
+OPERACIONES = {
+    "merge": ("Fusión", "la fusión"),
+    "cherry-pick": ("Cherry-pick", "el cherry-pick"),
+    "revert": ("Revert", "el revert"),
+    "rebase": ("Rebase", "el rebase"),
+}
+QUE_HACE = {
+    "merge": "La fusión",
+    "cherry-pick": "El cherry-pick",
+    "revert": "El revert",
+    "stash": "Recuperar lo guardado",
+    "pull": "El pull",
+    "rebase": "El rebase",
+}
 
 
 def operacion_git(raiz):
@@ -128,7 +144,7 @@ def operacion_git(raiz):
 
 
 def en_conflicto(raiz):
-    return [l for l in (git_ok(raiz, "diff", "--name-only", "--diff-filter=U") or "").splitlines() if l]
+    return [linea for linea in (git_ok(raiz, "diff", "--name-only", "--diff-filter=U") or "").splitlines() if linea]
 
 
 def guardados_git(raiz):
@@ -170,7 +186,7 @@ def estados_git(raiz):
             continue
         xy, ruta = entrada[:2], entrada[3:].rstrip("/")
         if xy[0] in "RC":
-            i += 1   # la ruta vieja viene en el siguiente
+            i += 1  # la ruta vieja viene en el siguiente
         if xy == "!!":
             ignorados.add(ruta)
             continue

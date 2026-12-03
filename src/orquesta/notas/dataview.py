@@ -1,4 +1,5 @@
 """Un subconjunto de Dataview: TABLE, LIST y TASK."""
+
 import datetime
 import functools
 import os
@@ -8,12 +9,12 @@ from urllib.parse import urlencode
 from orquesta.notas.markdown import Markdown
 from orquesta.notas.texto import _attr, _esc
 
-
 # ---------------------------------------------------------------------------
 # Dataview: las consultas ```dataview (TABLE, LIST, TASK) se resuelven acá, con el índice del vault.
 # Es la parte del lenguaje que usa tu vault: FROM, WHERE, SORT, GROUP BY, LIMIT, WITHOUT ID,
 # this.file.link, file.*, y funciones como contains, length, link, string, filter, dateformat.
 # ---------------------------------------------------------------------------
+
 
 class ErrorDataview(Exception):
     pass
@@ -21,6 +22,7 @@ class ErrorDataview(Exception):
 
 class Enlace:
     """Un enlace a una nota dentro de una consulta (file.link, o project: "[[…]]" en las propiedades)."""
+
     __slots__ = ("rel", "nombre", "texto")
 
     def __init__(self, rel, nombre=None, texto=None):
@@ -40,6 +42,7 @@ class Enlace:
 
 class PaginaDV:
     """Una nota vista como Dataview: sus propiedades y file.* (se arma recién cuando se usa)."""
+
     __slots__ = ("b", "rel", "_campos", "_archivo")
 
     def __init__(self, boveda, rel):
@@ -72,11 +75,20 @@ class PaginaDV:
                 r = self.b.i.resolver(d, rel)
                 salientes.append(Enlace(r) if r else Enlace(None, d.split("|")[0].split("#")[0].strip()))
             self._archivo = {
-                "name": os.path.basename(rel)[:-3], "path": rel, "folder": os.path.dirname(rel), "ext": "md",
-                "link": Enlace(rel), "tags": sorted("#" + t for t in info["tags"]), "etags": sorted("#" + t for t in info["tags"]),
-                "tasks": [TareaDV(self, t) for t in info.get("tareas", [])], "outlinks": salientes,
+                "name": os.path.basename(rel)[:-3],
+                "path": rel,
+                "folder": os.path.dirname(rel),
+                "ext": "md",
+                "link": Enlace(rel),
+                "tags": sorted("#" + t for t in info["tags"]),
+                "etags": sorted("#" + t for t in info["tags"]),
+                "tasks": [TareaDV(self, t) for t in info.get("tareas", [])],
+                "outlinks": salientes,
                 "inlinks": [Enlace(r) for r in sorted(self.b.i.entrantes.get(rel, ()))],
-                "mtime": mtime, "ctime": ctime, "mday": mtime.date(), "cday": ctime.date(),
+                "mtime": mtime,
+                "ctime": ctime,
+                "mday": mtime.date(),
+                "cday": ctime.date(),
                 "frontmatter": {k: v for k, v in info.get("props", [])},
             }
             self._archivo["lists"] = self._archivo["tasks"]
@@ -85,6 +97,7 @@ class PaginaDV:
 
 class TareaDV:
     """Una tarea (- [ ] …). Lo que no tiene ella (type, project…) se busca en su nota, como en Dataview."""
+
     __slots__ = ("pagina", "linea", "estado", "texto")
 
     def __init__(self, pagina, tarea):
@@ -93,14 +106,23 @@ class TareaDV:
 
     def get(self, nombre):
         nombre = nombre.lower()
-        propios = {"text": self.texto, "status": self.estado, "completed": self.estado in "xX",
-                   "fullycompleted": self.estado in "xX", "checked": self.estado != " ", "line": self.linea,
-                   "path": self.pagina.rel, "link": Enlace(self.pagina.rel), "task": True}
+        propios = {
+            "text": self.texto,
+            "status": self.estado,
+            "completed": self.estado in "xX",
+            "fullycompleted": self.estado in "xX",
+            "checked": self.estado != " ",
+            "line": self.linea,
+            "path": self.pagina.rel,
+            "link": Enlace(self.pagina.rel),
+            "task": True,
+        }
         return propios[nombre] if nombre in propios else self.pagina.get(nombre)
 
 
 class GrupoDV:
     """El resultado de GROUP BY: key (o su alias) y rows."""
+
     __slots__ = ("clave", "filas", "alias")
 
     def __init__(self, clave, filas, alias):
@@ -186,7 +208,7 @@ def igual_dv(a, b):
     if isinstance(a, (int, float)) and isinstance(b, (int, float)):
         return a == b
     if isinstance(a, list) and isinstance(b, list):
-        return len(a) == len(b) and all(igual_dv(x, y) for x, y in zip(a, b))
+        return len(a) == len(b) and all(igual_dv(x, y) for x, y in zip(a, b, strict=False))
     return type(a) is type(b) and a == b
 
 
@@ -219,8 +241,21 @@ def clave_grupo(v):
 
 def formato_luxon(fecha, formato):
     """dateformat(fecha, "yyyy-MM-dd"): los formatos de Luxon que usa Dataview."""
-    tokens = {"yyyy": "%Y", "yy": "%y", "MMMM": "%B", "MMM": "%b", "MM": "%m", "dd": "%d", "EEEE": "%A",
-              "EEE": "%a", "HH": "%H", "hh": "%I", "mm": "%M", "ss": "%S", "a": "%p"}
+    tokens = {
+        "yyyy": "%Y",
+        "yy": "%y",
+        "MMMM": "%B",
+        "MMM": "%b",
+        "MM": "%m",
+        "dd": "%d",
+        "EEEE": "%A",
+        "EEE": "%a",
+        "HH": "%H",
+        "hh": "%I",
+        "mm": "%M",
+        "ss": "%S",
+        "a": "%p",
+    }
     salida = []
     for p in re.split(r"(yyyy|yy|MMMM|MMM|MM|M|dd|d|EEEE|EEE|HH|H|hh|mm|ss|a|'[^']*')", formato):
         if p in tokens:
@@ -238,7 +273,8 @@ def formato_luxon(fecha, formato):
     return "".join(salida)
 
 
-RE_TOKEN_DV = re.compile(r"""
+RE_TOKEN_DV = re.compile(
+    r"""
     (?P<espacio>\s+)
   | (?P<cadena>"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')
   | (?P<enlace>\[\[[^\]]*\]\])
@@ -246,7 +282,9 @@ RE_TOKEN_DV = re.compile(r"""
   | (?P<op>=>|!=|<=|>=|&&|\|\||[=<>!+\-*/%(),.\[\]])
   | (?P<etiqueta>\#[\w/\-]+)
   | (?P<id>[^\W\d][\w\-]*)
-""", re.X)
+""",
+    re.X,
+)
 CLAUSULAS_DV = {"FROM", "WHERE", "SORT", "GROUP", "LIMIT", "FLATTEN"}
 
 
@@ -260,7 +298,7 @@ class ParserDV:
         while pos < len(texto):
             m = RE_TOKEN_DV.match(texto, pos)
             if not m:
-                raise ErrorDataview(f"no entiendo «{texto[pos:pos + 12]}»")
+                raise ErrorDataview(f"no entiendo «{texto[pos : pos + 12]}»")
             if m.lastgroup != "espacio":
                 self.t.append((m.lastgroup, m.group(), m.start(), m.end()))
             pos = m.end()
@@ -300,7 +338,7 @@ class ParserDV:
             while not self.fin() and not self.es_clausula():
                 inicio = self.ver()[2]
                 e = self.expr()
-                nombre = self.texto[inicio:self.t[self.i - 1][3]].strip()
+                nombre = self.texto[inicio : self.t[self.i - 1][3]].strip()
                 if self.es("id", "AS"):
                     self.i += 1
                     tok = self.ver()
@@ -548,8 +586,7 @@ class Dataview:
             problema = "la consulta es demasiado anidada"
         except Exception as e:  # una consulta rara no tiene que romper la nota
             problema = f"no pude resolverla ({type(e).__name__}: {e})"
-        return (f'<div class="dv-error"><b>Dataview:</b> {_esc(problema)}'
-                f'<pre><code>{_esc(codigo)}</code></pre></div>')
+        return f'<div class="dv-error"><b>Dataview:</b> {_esc(problema)}<pre><code>{_esc(codigo)}</code></pre></div>'
 
     # --- ejecutar ---
     def _fuente(self, f):
@@ -591,7 +628,7 @@ class Dataview:
                 filas = [f for f in filas if verdad_dv(self.eval(paso[1], f))]
             elif paso[0] == "sort":
                 if agrupado and all(self.eval(e, g) is None for g in filas for e, _ in paso[1]):
-                    for g in filas:      # SORT de un campo de las notas después de GROUP BY: ordena dentro de cada grupo
+                    for g in filas:  # SORT de un campo de las notas después de GROUP BY: ordena dentro de cada grupo
                         g.filas = self._ordenar(g.filas, paso[1])
                 else:
                     filas = self._ordenar(filas, paso[1])
@@ -603,16 +640,16 @@ class Dataview:
                 filas = [GrupoDV(c, fs, paso[2]) for c, fs in sorted(grupos.values(), key=lambda g: orden_dv(g[0]))]
                 agrupado = True
             elif paso[0] == "limit":
-                filas = filas[:paso[1]]
+                filas = filas[: paso[1]]
         return filas, agrupado
 
     def _ordenar(self, filas, claves):
         def comparar(a, b):
-            for (e, desc), va, vb in zip(claves, a[1], b[1]):
+            for (_e, desc), va, vb in zip(claves, a[1], b[1], strict=False):
                 if va is None or vb is None:
                     if va is None and vb is None:
                         continue
-                    return 1 if va is None else -1     # lo vacío siempre al final
+                    return 1 if va is None else -1  # lo vacío siempre al final
                 oa, ob = orden_dv(va), orden_dv(vb)
                 c = (oa > ob) - (oa < ob)
                 if c:
@@ -634,8 +671,7 @@ class Dataview:
         if isinstance(obj, list):
             return [self._campo(x, nombre) for x in obj]
         if isinstance(obj, datetime.date):
-            return {"year": obj.year, "month": obj.month, "day": obj.day,
-                    "weekday": obj.isoweekday()}.get(nombre.lower())
+            return {"year": obj.year, "month": obj.month, "day": obj.day, "weekday": obj.isoweekday()}.get(nombre.lower())
         return None
 
     def eval(self, n, fila, local=None):
@@ -740,8 +776,10 @@ class Dataview:
             if isinstance(donde, list):
                 if nombre == "econtains" or not isinstance(que, str):
                     return any(igual_dv(x, que) for x in donde)
-                return any(igual_dv(x, que) or (isinstance(x, str) and
-                           (que.lower() in x.lower() if nombre == "icontains" else que in x)) for x in donde)
+                return any(
+                    igual_dv(x, que) or (isinstance(x, str) and (que.lower() in x.lower() if nombre == "icontains" else que in x))
+                    for x in donde
+                )
             if isinstance(donde, dict):
                 return texto_dv(que) in donde
             return False
@@ -772,8 +810,12 @@ class Dataview:
         if nombre == "date":
             x = v[0] if v else None
             hoy = datetime.date.today()
-            especiales = {"today": hoy, "now": datetime.datetime.now(), "yesterday": hoy - datetime.timedelta(days=1),
-                          "tomorrow": hoy + datetime.timedelta(days=1)}
+            especiales = {
+                "today": hoy,
+                "now": datetime.datetime.now(),
+                "yesterday": hoy - datetime.timedelta(days=1),
+                "tomorrow": hoy + datetime.timedelta(days=1),
+            }
             if isinstance(x, (datetime.date, datetime.datetime)):
                 return x
             if isinstance(x, str) and x.lower() in especiales:
@@ -801,8 +843,7 @@ class Dataview:
             numeros = [x for x in lista(v[0] if len(v) == 1 else v) if isinstance(x, (int, float))]
             if not numeros:
                 return None
-            return {"sum": sum(numeros), "min": min(numeros), "max": max(numeros),
-                    "average": sum(numeros) / len(numeros)}[nombre]
+            return {"sum": sum(numeros), "min": min(numeros), "max": max(numeros), "average": sum(numeros) / len(numeros)}[nombre]
         if nombre == "round":
             return round(v[0], int(v[1]) if len(v) > 1 else 0) if isinstance(v[0], (int, float)) else None
         if nombre == "nonnull":
@@ -814,9 +855,21 @@ class Dataview:
             return xs
         if nombre == "typeof":
             x = v[0] if v else None
-            return ("null" if x is None else "boolean" if isinstance(x, bool) else "number" if isinstance(x, (int, float))
-                    else "link" if isinstance(x, Enlace) else "date" if isinstance(x, datetime.date)
-                    else "array" if isinstance(x, list) else "string")
+            return (
+                "null"
+                if x is None
+                else "boolean"
+                if isinstance(x, bool)
+                else "number"
+                if isinstance(x, (int, float))
+                else "link"
+                if isinstance(x, Enlace)
+                else "date"
+                if isinstance(x, datetime.date)
+                else "array"
+                if isinstance(x, list)
+                else "string"
+            )
         raise ErrorDataview(f"la función {nombre}() todavía no se puede ver acá (sí en Obsidian)")
 
     # --- mostrar ---
@@ -859,7 +912,7 @@ class Dataview:
         filas_html = []
 
         def fila_html(f, id_html):
-            celdas = ([] if q["sin_id"] else [id_html])
+            celdas = [] if q["sin_id"] else [id_html]
             desde = f.rel if isinstance(f, PaginaDV) else None
             celdas += [self.valor_html(self.eval(e, f), desde) for _, e in cols]
             return "<tr>" + "".join(f"<td>{c}</td>" for c in celdas) + "</tr>"
@@ -867,8 +920,10 @@ class Dataview:
         if agrupado and not any(usa_variable(e, "rows") for _, e in cols):
             # Cada grupo con su título y sus notas abajo
             for g in filas:
-                filas_html.append(f'<tr class="dv-grupo"><td colspan="{len(cabeza)}">{self.valor_html(g.clave)} '
-                                  f'<span class="dv-cuenta">({len(g.filas)})</span></td></tr>')
+                filas_html.append(
+                    f'<tr class="dv-grupo"><td colspan="{len(cabeza)}">{self.valor_html(g.clave)} '
+                    f'<span class="dv-cuenta">({len(g.filas)})</span></td></tr>'
+                )
                 filas_html += [fila_html(f, self.valor_html(self._id(f))) for f in g.filas]
         else:
             for f in filas:
@@ -895,8 +950,14 @@ class Dataview:
         if not filas:
             return '<div class="dv-vacio">Sin resultados para esta lista.</div>'
         if agrupado:
-            return "<ul>" + "".join(f"<li>{self.valor_html(g.clave)}<ul>" + "".join(f"<li>{item(f)}</li>" for f in g.filas)
-                                    + "</ul></li>" for g in filas) + "</ul>"
+            return (
+                "<ul>"
+                + "".join(
+                    f"<li>{self.valor_html(g.clave)}<ul>" + "".join(f"<li>{item(f)}</li>" for f in g.filas) + "</ul></li>"
+                    for g in filas
+                )
+                + "</ul>"
+            )
         return "<ul>" + "".join(f"<li>{item(f)}</li>" for f in filas) + "</ul>"
 
     def _tareas(self, q, filas, agrupado):
@@ -919,9 +980,13 @@ class Dataview:
                 hecha = t.estado in "xX"
                 href = "orq:tarea?" + urlencode({"r": t.pagina.rel, "l": t.linea})
                 simbolo = "✓" if hecha else ("" if t.estado == " " else _esc(t.estado))
-                items.append(f'<li class="tarea{" hecha" if hecha else ""}"><a class="caja{" hecha" if hecha else ""}" '
-                             f'href="{_attr(href)}" title="Marcar / desmarcar">{simbolo}</a>'
-                             f'<span class="t">{self._inline(t.texto, t.pagina.rel)}</span></li>')
-            partes.append(f'<div class="dv-titulo-grupo">{titulo} <span class="dv-cuenta">({len(items)})</span></div>'
-                          f'<ul>{"".join(items)}</ul>')
+                items.append(
+                    f'<li class="tarea{" hecha" if hecha else ""}"><a class="caja{" hecha" if hecha else ""}" '
+                    f'href="{_attr(href)}" title="Marcar / desmarcar">{simbolo}</a>'
+                    f'<span class="t">{self._inline(t.texto, t.pagina.rel)}</span></li>'
+                )
+            partes.append(
+                f'<div class="dv-titulo-grupo">{titulo} <span class="dv-cuenta">({len(items)})</span></div>'
+                f"<ul>{''.join(items)}</ul>"
+            )
         return "".join(partes)

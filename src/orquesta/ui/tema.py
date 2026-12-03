@@ -1,11 +1,11 @@
 """Temas Rústico y Brisa: CSS, botones con ícono y estilos propios de cada widget."""
+
 import os
 import re
 
-from orquesta.ui.gtk import Gio, Gtk
 from orquesta.colores import TEMA, tono, tono_css
 from orquesta.config import HOME
-
+from orquesta.ui.gtk import Gio, Gtk
 
 # Lo que viaja al arrastrar una fila de la lista de proyectos (solo dentro de la app)
 OBJETIVO_ARRASTRE = Gtk.TargetEntry.new("ORQUESTA_FILA", Gtk.TargetFlags.SAME_APP, 0)
@@ -49,7 +49,7 @@ CSS = b"""
 """
 
 
-ETIQUETAS_COLOR = []   # (buffer, nombre, colores en oscuro): al cambiar de modo se vuelven a pintar
+ETIQUETAS_COLOR = []  # (buffer, nombre, colores en oscuro): al cambiar de modo se vuelven a pintar
 
 
 def etiqueta_color(buf, nombre, **props):
@@ -67,14 +67,15 @@ def recolorear_etiquetas():
                 tag.set_property(clave, tono(valor))
 
 
-TEMA_GTK = {}   # el tema de GTK de tu escritorio, para volver a él en modo oscuro
+TEMA_GTK = {}  # el tema de GTK de tu escritorio, para volver a él en modo oscuro
 
 
 def existe_tema_gtk(nombre):
     if nombre in ("Adwaita", "HighContrast"):
         return True
     datos = [str(HOME / ".themes"), str(HOME / ".local/share/themes")] + [
-        os.path.join(d, "themes") for d in (os.environ.get("XDG_DATA_DIRS") or "/usr/local/share:/usr/share").split(":")]
+        os.path.join(d, "themes") for d in (os.environ.get("XDG_DATA_DIRS") or "/usr/local/share:/usr/share").split(":")
+    ]
     return any(os.path.isdir(os.path.join(d, nombre, "gtk-3.0")) for d in datos)
 
 
@@ -90,6 +91,8 @@ def poner_variante_gtk(claro):
     if ajustes.get_property("gtk-theme-name") != nombre:
         ajustes.set_property("gtk-theme-name", nombre)
     ajustes.set_property("gtk-application-prefer-dark-theme", not claro)
+
+
 CSS_BRISA = b"""
 window.brisa { background-color: #121218; color: #e7e5f0; }
 window.brisa label, window.brisa button, window.brisa entry, window.brisa menuitem { font-family: "Ubuntu Sans", "Noto Sans", "Cantarell", sans-serif; }
@@ -161,7 +164,7 @@ messagedialog.background, dialog.background { background: #1b1b23; }
 messagedialog button, dialog button, dialog entry, dialog combobox button { border-radius: 0; }
 messagedialog button.suggested-action, dialog button.suggested-action { background: #a78bfa; background-image: none; color: #19142b; border: none; }
 """
-BOTONES_TEMA = []   # botones que en Brisa muestran un ícono en vez de su texto
+BOTONES_TEMA = []  # botones que en Brisa muestran un ícono en vez de su texto
 
 
 def iniciales(nombre):

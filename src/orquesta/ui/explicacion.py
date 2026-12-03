@@ -1,4 +1,5 @@
 """La ventana con la explicación del agente sobre un commit o una rama."""
+
 import re
 
 from orquesta.ui.gtk import Gdk, Gtk, Pango
@@ -48,8 +49,15 @@ class VentanaExplicacion:
         spinner.start()
         self.cargando.pack_start(spinner, False, False, 0)
         self.cargando.pack_start(Gtk.Label(label=f"{agente} lo está leyendo…", xalign=0), False, False, 0)
-        self.texto = Gtk.TextView(editable=False, cursor_visible=False, wrap_mode=Gtk.WrapMode.WORD_CHAR,
-                                  left_margin=16, right_margin=16, top_margin=12, bottom_margin=12)
+        self.texto = Gtk.TextView(
+            editable=False,
+            cursor_visible=False,
+            wrap_mode=Gtk.WrapMode.WORD_CHAR,
+            left_margin=16,
+            right_margin=16,
+            top_margin=12,
+            bottom_margin=12,
+        )
         buf = self.texto.get_buffer()
         buf.create_tag("titulo", weight=Pango.Weight.BOLD, scale=1.15, pixels_above_lines=8)
         buf.create_tag("negrita", weight=Pango.Weight.BOLD)

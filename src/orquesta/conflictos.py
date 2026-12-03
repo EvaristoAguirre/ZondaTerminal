@@ -13,8 +13,15 @@ def partes_conflicto(texto):
                 if comun:
                     partes.append("".join(comun))
                     comun = []
-                bloque = {"aca": [], "base": [], "llega": [], "nombre_aca": sin[8:].strip(), "nombre_llega": "",
-                          "zona": "aca", "crudo": [linea]}
+                bloque = {
+                    "aca": [],
+                    "base": [],
+                    "llega": [],
+                    "nombre_aca": sin[8:].strip(),
+                    "nombre_llega": "",
+                    "zona": "aca",
+                    "crudo": [linea],
+                }
             else:
                 comun.append(linea)
             continue
@@ -29,7 +36,7 @@ def partes_conflicto(texto):
             bloque = None
         else:
             bloque[bloque["zona"]].append(linea)
-    if bloque is not None:          # marcas sin cerrar: queda el texto como estaba
+    if bloque is not None:  # marcas sin cerrar: queda el texto como estaba
         comun += bloque["crudo"]
     if comun:
         partes.append("".join(comun))

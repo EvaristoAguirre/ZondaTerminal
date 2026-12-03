@@ -3,7 +3,7 @@
 Cada escenario es un programa aparte (GTK necesita su propio proceso). Lo lanza tests/integracion/test_escenarios.py
 con una carpeta de datos temporal y agentes falsos en el PATH. Termina con código 0 si todas las verificaciones pasan.
 """
-import os
+
 import sys
 import time
 import traceback
@@ -14,7 +14,7 @@ sys.path.insert(0, str(REPO / "src"))
 
 from orquesta import config  # noqa: E402
 
-config.SCRIPT = REPO / "bin" / "orquesta"          # los hooks llaman al lanzador del repo
+config.SCRIPT = REPO / "bin" / "orquesta"  # los hooks llaman al lanzador del repo
 
 from orquesta.app import Orquesta  # noqa: E402
 from orquesta.ui.gtk import GLib, Gtk  # noqa: E402
@@ -24,12 +24,12 @@ class Escenario:
     def __init__(self):
         self.app = Orquesta()
         self.fallas, self.dialogos = [], []
-        self.respuestas = []           # para los MessageDialog, en orden (si no hay: OK, o Cerrar)
-        self.manejadores = []          # (comienzo del título, función) para los Gtk.Dialog con campos
+        self.respuestas = []  # para los MessageDialog, en orden (si no hay: OK, o Cerrar)
+        self.manejadores = []  # (comienzo del título, función) para los Gtk.Dialog con campos
         self.pendientes = 0
         correr_original = self.app.correr
 
-        def correr(cwd, argv, fin, *a, **k):          # cuenta los comandos en curso para poder esperarlos
+        def correr(cwd, argv, fin, *a, **k):  # cuenta los comandos en curso para poder esperarlos
             self.pendientes += 1
 
             def fin2(ok, salida):
@@ -97,7 +97,7 @@ class Escenario:
         out = [w] if isinstance(w, tipo) else []
         if isinstance(w, Gtk.Container):
             hijos = w.get_children()
-            for h in (reversed(hijos) if isinstance(w, Gtk.Grid) else hijos):   # Gtk.Grid los da al revés
+            for h in reversed(hijos) if isinstance(w, Gtk.Grid) else hijos:  # Gtk.Grid los da al revés
                 out += Escenario.widgets(h, tipo)
         return out
 

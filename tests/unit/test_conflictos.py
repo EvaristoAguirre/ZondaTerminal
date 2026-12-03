@@ -17,7 +17,7 @@ def test_encuentra_los_bloques_y_sus_lados():
     b = bloques(partes_conflicto(CON_DOS))
     assert len(b) == 2
     assert (b[0]["aca"], b[0]["llega"], b[0]["nombre_aca"], b[0]["nombre_llega"]) == ("mío\n", "suyo\n", "HEAD", "rama")
-    assert b[1]["base"] == "viejo\n"          # formato diff3: con la versión de antes
+    assert b[1]["base"] == "viejo\n"  # formato diff3: con la versión de antes
 
 
 def test_unir_sin_tocar_devuelve_lo_mismo():
