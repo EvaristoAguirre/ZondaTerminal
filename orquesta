@@ -240,8 +240,10 @@ def iniciales(nombre):
     return (partes[0][0] + partes[1][0]).upper() if len(partes) > 1 else nombre[:2].upper()
 
 
-def tematizar(boton, icono=None, glifo=None):
-    """En Brisa el botón muestra solo un ícono (o un símbolo) y su texto pasa al tooltip; en Rústico, como siempre."""
+def tematizar(boton, icono=None, glifo=None, solo_compacto=False):
+    """En Brisa el botón muestra solo un ícono (o un símbolo) y su texto pasa al tooltip; en Rústico, como siempre.
+    Si la barra no entra, también en Rústico pasa a ícono. solo_compacto: en Brisa conserva su texto (botón principal)."""
+    boton._solo_compacto = solo_compacto
     imagen = boton.get_image() if hasattr(boton, "get_image") else None
     icono_rustico = None
     if isinstance(imagen, Gtk.Image) and imagen.get_storage_type() == Gtk.ImageType.ICON_NAME:
@@ -258,7 +260,7 @@ def tematizar(boton, icono=None, glifo=None):
 def vestir_boton(b):
     texto, icono_rustico, icono, glifo = b._tema
     ctx = b.get_style_context()
-    if TEMA["actual"] == "brisa":
+    if (TEMA["actual"] == "brisa" and not getattr(b, "_solo_compacto", False)) or getattr(b, "_compacto", False):
         if hasattr(b, "set_image"):
             b.set_image(None)
         hijo = b.get_child()
@@ -702,7 +704,8 @@ class Panel:
         self.buscador = Gtk.Revealer(transition_type=Gtk.RevealerTransitionType.SLIDE_DOWN, transition_duration=120)
         caja = Gtk.Box(spacing=4)
         caja.get_style_context().add_class("barra-busqueda")
-        self.entrada_busqueda = Gtk.SearchEntry(placeholder_text="Buscar en esta terminal", width_chars=26)
+        # Mínimo chico (se estira si hay lugar): si no, cada terminal exige ~450 px aunque la búsqueda esté cerrada
+        self.entrada_busqueda = Gtk.SearchEntry(placeholder_text="Buscar en esta terminal", width_chars=6)
         self.entrada_busqueda.connect("search-changed", lambda *_: self._programar_busqueda())
         self.entrada_busqueda.connect("key-press-event", self._tecla_busqueda)
         self.lbl_coincidencias = Gtk.Label(margin_start=4, margin_end=4)
@@ -1240,7 +1243,8 @@ class Revisor:
         barra.get_style_context().add_class("barra-proyecto")
         self.lbl_archivo = Gtk.Label(xalign=0)
         self.lbl_archivo.set_ellipsize(Pango.EllipsizeMode.START)
-        self.lbl_ayuda = Gtk.Label(label="Selecciona líneas y pulsa Comentar (o doble clic)", xalign=1)
+        self.lbl_ayuda = Gtk.Label(label="Selecciona líneas y pulsa Comentar (o doble clic)", xalign=1,
+                                   ellipsize=Pango.EllipsizeMode.END)
         self.lbl_ayuda.get_style_context().add_class("info-git")
         comentar = Gtk.Button(label="Comentar", image=Gtk.Image.new_from_icon_name("document-edit-symbolic", Gtk.IconSize.BUTTON),
                               always_show_image=True, tooltip_text="Comentar las líneas seleccionadas (Enter)")
@@ -2016,6 +2020,7 @@ class Proyecto:
         self.fila.connect("drag-data-get", lambda _f, _c, datos, _i, _t: datos.set(datos.get_target(), 8, self.clave.encode()))
 
         # Página
+        self.botones_barra = []   # los que pasan a ícono si la barra no entra
         self.pagina = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         barra = self.barra = Gtk.Box(spacing=6)
         barra.get_style_context().add_class("barra-proyecto")
@@ -2036,6 +2041,8 @@ class Proyecto:
             fusionar = self._boton(f"Fusionar en {self.base}", "object-select-symbolic",
                                    f"Hace merge de la rama {self.rama} en {self.base}, en la carpeta principal", lambda *_: self.fusionar())
             fusionar.get_style_context().add_class("suggested-action")
+            tematizar(fusionar, "object-select-symbolic", solo_compacto=True)
+            self.botones_barra += [borrar, fusionar]
             barra.pack_end(borrar, False, False, 0)
             barra.pack_end(fusionar, False, False, 0)
         else:
@@ -2044,6 +2051,8 @@ class Proyecto:
                                     "Crea un git worktree con su propia rama, su Claude y su terminal",
                                     lambda *_: self.app.dialogo_nueva_tarea(self))
                 tarea.get_style_context().add_class("suggested-action")
+                tematizar(tarea, "list-add-symbolic", solo_compacto=True)
+                self.botones_barra.append(tarea)
                 barra.pack_start(tarea, False, False, 12)
             quitar = Gtk.Button.new_from_icon_name("user-trash-symbolic", Gtk.IconSize.BUTTON)
             quitar.set_tooltip_text("Quitar el proyecto de la lista (la carpeta no se toca)")
@@ -2052,6 +2061,7 @@ class Proyecto:
 
         self.btn_cerrar = tematizar(Gtk.Button(label="Cerrar", tooltip_text="Cerrar: detiene sus procesos. Al reabrir vuelve "
                                                                      "todo como estaba."), "system-shutdown-symbolic")
+        self.botones_barra.append(self.btn_cerrar)
         self.btn_cerrar.connect("clicked", lambda *_: self.cerrar(confirmar=True))
         carpeta = Gtk.Button.new_from_icon_name("folder-open-symbolic", Gtk.IconSize.BUTTON)
         carpeta.set_tooltip_text("Abrir la carpeta")
@@ -2059,7 +2069,7 @@ class Proyecto:
         barra.pack_end(self.btn_cerrar, False, False, 0)
         barra.pack_end(carpeta, False, False, 0)
 
-        self.contenido = Gtk.Stack()
+        self.contenido = Gtk.Stack(hhomogeneous=False)
         self.area = Gtk.Box()
         cerrado = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, valign=Gtk.Align.CENTER, halign=Gtk.Align.CENTER)
         msg = Gtk.Label(label="Cerrado.\nAl abrirlo vuelve todo como lo dejaste.", justify=Gtk.Justification.CENTER)
@@ -2070,7 +2080,7 @@ class Proyecto:
         cerrado.pack_start(msg, False, False, 0)
         cerrado.pack_start(abrir, False, False, 0)
         # Dentro de "abierto": las terminales o la vista de cambios (git diff con comentarios)
-        self.vistas = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE, transition_duration=100)
+        self.vistas = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE, transition_duration=100, hhomogeneous=False)
         self.vistas.add_titled(self.area, "terminales", "Terminales")
         self.caja_cambios = Gtk.Box()
         if self.padre or self.git_top:
@@ -2095,6 +2105,7 @@ class Proyecto:
         recorte = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.EXTERNAL, vscrollbar_policy=Gtk.PolicyType.NEVER,
                                      propagate_natural_height=True)
         recorte.add(barra)
+        recorte.connect("size-allocate", lambda w, a: self._ajustar_barra(a.width))
         self.pagina.pack_start(recorte, False, False, 0)
         self.pagina.pack_start(self.contenido, True, True, 0)
 
@@ -2152,6 +2163,7 @@ class Proyecto:
         caja.get_style_context().add_class("linked")
         principal = self._boton(texto, icono, tip + " — sale al lado", lambda *_: self.agregar_panel(cmd, "h"))
         tematizar(principal, "utilities-terminal-symbolic", "✳" if cmd == "claude" else None)
+        self.botones_barra.append(principal)
         menu = Gtk.Menu()
         for etiqueta, orientacion in ((f"{texto} al lado   →   (división vertical)", "h"),
                                       (f"{texto} abajo   ↓   (división horizontal)", "v")):
@@ -2167,6 +2179,7 @@ class Proyecto:
     def _boton_comando(self):
         boton = Gtk.MenuButton(label="Comando…", tooltip_text="Comando: un panel que ejecuta algo (ej: npm run dev)")
         tematizar(boton, "system-run-symbolic")
+        self.botones_barra.append(boton)
         pop = Gtk.Popover()
         caja = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, margin=8)
         fila = Gtk.Box(spacing=6)
@@ -2200,21 +2213,45 @@ class Proyecto:
     def color_efectivo(self):
         return self.color or (self.padre.color if self.padre else None)
 
+    def _ajustar_barra(self, ancho):
+        """Si la barra no entra (ventana angosta, explorador abierto), sus botones pasan a íconos; vuelven si hay lugar."""
+        if not getattr(self, "barra_compacta", False):
+            necesita = self.barra.get_preferred_width()[1]
+            if necesita > ancho + 2:
+                self.ancho_completo = necesita
+                GLib.idle_add(self._compactar_barra, True)
+        elif ancho >= getattr(self, "ancho_completo", 0) + 16:
+            GLib.idle_add(self._compactar_barra, False)
+
+    def _compactar_barra(self, compacta):
+        if compacta != getattr(self, "barra_compacta", False):
+            self.barra_compacta = compacta
+            for b in self.botones_barra:
+                b._compacto = compacta
+                vestir_boton(b)
+            self._iconos_pestanas()
+        return False
+
+    def _iconos_pestanas(self):
+        """Terminales / Cambios con íconos (en Brisa, o si la barra no entra) o con su nombre."""
+        iconos = TEMA["actual"] == "brisa" or getattr(self, "barra_compacta", False)
+        for nombre, icono in (("terminales", "utilities-terminal-symbolic"), ("cambios", "document-edit-symbolic")):
+            hijo = self.vistas.get_child_by_name(nombre)
+            if hijo:
+                # Sin ícono se muestra el título; GTK pide un GValue vacío, no None
+                self.vistas.child_set_property(hijo, "icon-name", icono if iconos else GObject.Value(GObject.TYPE_STRING))
+
     def aplicar_tema(self):
         """Rústico: el punto de color al lado del nombre. Brisa: un avatar con iniciales y pestañas con íconos."""
         brisa = TEMA["actual"] == "brisa"
+        self._compactar_barra(False)     # con el tema nuevo se vuelve a medir si la barra entra
         destino = self.caja_fila if brisa else self.arriba
         if self.punto.get_parent() is not destino:
             self.punto.get_parent().remove(self.punto)
             destino.pack_start(self.punto, False, False, 0)
             destino.reorder_child(self.punto, 0)
         self.punto.set_valign(Gtk.Align.CENTER)
-        iconos = (("terminales", "utilities-terminal-symbolic"), ("cambios", "document-edit-symbolic"))
-        for nombre, icono in iconos:
-            hijo = self.vistas.get_child_by_name(nombre)
-            if hijo:
-                # Sin ícono (Rústico) se muestra el título; GTK pide un GValue vacío, no None
-                self.vistas.child_set_property(hijo, "icon-name", icono if brisa else GObject.Value(GObject.TYPE_STRING))
+        self._iconos_pestanas()
         self.aplicar_color()
         for p in self.paneles:
             p.aplicar_colores()
@@ -5363,7 +5400,7 @@ class Notas:
         self.buscar.connect("activate", lambda *_: self._abrir_resultado())
         self.buscar.connect("stop-search", lambda e: e.set_text(""))
         self.buscar.connect("key-press-event", self._tecla_buscar)
-        self.lado = Gtk.Stack()
+        self.lado = Gtk.Stack(hhomogeneous=False)
         self.modelo = Gtk.TreeStore(str, str, str, bool)   # icono, nombre (markup), ruta relativa, es carpeta
         self.arbol = Gtk.TreeView(model=self.modelo, headers_visible=False, enable_search=False)
         columna = Gtk.TreeViewColumn()
@@ -5394,7 +5431,7 @@ class Notas:
 
         # Derecha: la nota (con formato o en el editor). Sin animación: si la ventana no está a la vista
         # (Wayland no le da cuadros), una transición queda a medias y la nota se ve en blanco.
-        self.vistas = Gtk.Stack()
+        self.vistas = Gtk.Stack(hhomogeneous=False)
         vacio = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, valign=Gtk.Align.CENTER, halign=Gtk.Align.CENTER)
         self.lbl_vacio = Gtk.Label(justify=Gtk.Justification.CENTER, wrap=True)
         self.lbl_vacio.get_style_context().add_class("vacio")
@@ -8011,6 +8048,7 @@ class Orquesta(Gtk.Application):
         self.division = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL)
         lateral = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
         lateral.get_style_context().add_class("barra-lateral")
+        lateral.set_size_request(190, -1)    # que no se aplaste a puros "…" cuando falta lugar
         self.lista = Gtk.ListBox(selection_mode=Gtk.SelectionMode.BROWSE)
         self.lista.set_sort_func(self._ordenar)
         self.lista.connect("row-selected", self._al_seleccionar)
@@ -8022,7 +8060,7 @@ class Orquesta(Gtk.Application):
         self.lista.connect("drag-leave", lambda lista, *_: lista.drag_unhighlight_row())
         self.lista.connect("drag-data-received", self._al_soltar)
         lateral.add(self.lista)
-        self.paginas = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE, transition_duration=120)
+        self.paginas = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE, transition_duration=120, hhomogeneous=False)
         bienvenida = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, valign=Gtk.Align.CENTER, halign=Gtk.Align.CENTER)
         texto = Gtk.Label(justify=Gtk.Justification.CENTER)
         texto.set_markup("<big><b>Orquesta</b></big>\n\nAgrega tu primer proyecto con el botón <b>+</b>.\n"
@@ -8050,7 +8088,7 @@ class Orquesta(Gtk.Application):
         self.principal.pack1(self.cuerpo, True, False)
         self.principal.pack2(self.notas.caja, True, False)
         self.division.pack2(self.principal, True, False)
-        self.division.set_position(ventana.get("barra", 240))
+        self.division.set_position(max(190, ventana.get("barra", 240)))
         win.add(self.division)
         self.explorador_al_inicio = bool(datos.get("visible"))
 
