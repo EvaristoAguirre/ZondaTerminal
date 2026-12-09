@@ -2,4 +2,4 @@
 """notify-send falso: los avisos de las pruebas quedan en el registro, no en tu escritorio."""
 import os, sys
 with open(os.environ["FAKE_OUT"], "a") as f:
-    f.write("AVISO " + " | ".join(a for a in sys.argv[1:] if not a.startswith("-") and a not in ("Orquesta", "utilities-terminal")) + "\n")
+    f.write("AVISO " + " | ".join(a for a in sys.argv[1:] if not a.startswith("-") and a not in ("Zonda Terminal",) and not a.endswith(".svg")) + "\n")

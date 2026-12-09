@@ -1,1 +1,1 @@
-# tienda-web (demo de Orquesta)
+# tienda-web (demo de Zonda Terminal)

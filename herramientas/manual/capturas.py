@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Saca las capturas del manual (src/orquesta/manual/img/) con una Orquesta de demo, aislada e invisible.
+"""Saca las capturas del manual (src/zonda/manual/img/) con una Zonda de demo, aislada e invisible.
 
 - Corre en Broadway (GTK dibuja fuera de la pantalla): no aparece ninguna ventana ni te roba el foco.
 - Usa una carpeta personal de mentira, con proyectos, un vault y un Claude de demo: nada tuyo sale en las fotos,
-  y tu Orquesta, tus proyectos y tu configuración no se tocan. Las notificaciones del escritorio quedan apagadas.
+  y tu Zonda, tus proyectos y tu configuración no se tocan. Las notificaciones del escritorio quedan apagadas.
 
 Uso (desde la raíz del repo):  .venv/bin/python herramientas/manual/capturas.py
 """
@@ -19,7 +19,7 @@ from pathlib import Path
 
 AQUI = Path(__file__).resolve().parent
 REPO = AQUI.parent.parent
-DESTINO = REPO / "src" / "orquesta" / "manual" / "img"
+DESTINO = REPO / "src" / "zonda" / "manual" / "img"
 ANA = {
     "GIT_AUTHOR_NAME": "Ana Prueba",
     "GIT_AUTHOR_EMAIL": "ana@ejemplo.test",
@@ -153,7 +153,7 @@ def armar_mundo(base):
             ".env": "API_URL=http://localhost:8000\n",
         }
     )
-    tareas = casa / "orquesta-tareas"
+    tareas = casa / "zonda-tareas"
     worktree = tareas / "tienda-web" / "login-google"
     worktree.parent.mkdir(parents=True)
     web.git("worktree", "add", "-q", str(worktree), "feature/login-google")
@@ -181,7 +181,7 @@ def armar_mundo(base):
 
     shutil.copytree(REPO / "tests" / "datos" / "vault", casa / "notas")
 
-    cfg = casa / ".config" / "orquesta"
+    cfg = casa / ".config" / "zonda"
     cfg.mkdir(parents=True)
     (cfg / "proyectos.json").write_text(
         json.dumps(
@@ -263,18 +263,18 @@ def escenas():
     sys.path.insert(0, str(REPO / "src"))
     import cairo
 
-    from orquesta import config
+    from zonda import config
 
-    config.SCRIPT = REPO / "bin" / "orquesta"
-    import orquesta.ui.proyecto as modulo_proyecto
+    config.SCRIPT = REPO / "bin" / "zonda"
+    import zonda.ui.proyecto as modulo_proyecto
 
     modulo_proyecto.avisar = lambda *a, **k: None  # sin notificaciones en tu escritorio
-    from orquesta import colores
-    from orquesta.app import Orquesta
-    from orquesta.ui.gtk import Gdk, GLib, Gtk
+    from zonda import colores
+    from zonda.app import Zonda
+    from zonda.ui.gtk import Gdk, GLib, Gtk
 
     Gdk.Screen.get_default().set_resolution(96.0)  # Broadway no informa la resolución: sin esto WebKit dibuja diminuto
-    app = Orquesta()
+    app = Zonda()
     respuestas, manejadores = [], []
 
     def bombear(segundos=0.3):
@@ -570,7 +570,7 @@ def main():
         return escenas()
     if not shutil.which("broadwayd"):
         sys.exit("Hace falta broadwayd (viene con GTK 3: paquete libgtk-3-bin).")
-    base = Path(tempfile.mkdtemp(prefix="orquesta-manual-"))
+    base = Path(tempfile.mkdtemp(prefix="zonda-manual-"))
     try:
         casa, cfg, tareas = armar_mundo(base)
         DESTINO.mkdir(parents=True, exist_ok=True)
@@ -586,8 +586,8 @@ def main():
             XDG_CONFIG_HOME=str(casa / ".config"),
             XDG_CACHE_HOME=str(casa / ".cache"),
             XDG_DATA_HOME=str(casa / ".local/share"),
-            ORQUESTA_DIR=str(cfg),
-            ORQUESTA_TAREAS=str(tareas),
+            ZONDA_DIR=str(cfg),
+            ZONDA_TAREAS=str(tareas),
             PATH=f"{AQUI / 'agentes'}:/usr/local/bin:/usr/bin:/bin",
         )
         try:

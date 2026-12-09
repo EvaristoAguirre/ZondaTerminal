@@ -2,7 +2,7 @@ import subprocess
 
 import pytest
 
-from orquesta import git as g
+from zonda import git as g
 
 
 @pytest.fixture

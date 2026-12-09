@@ -1,4 +1,4 @@
-from orquesta.conflictos import partes_conflicto, unir_partes
+from zonda.conflictos import partes_conflicto, unir_partes
 
 CON_DOS = (
     "inicio\n"

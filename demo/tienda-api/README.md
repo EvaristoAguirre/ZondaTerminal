@@ -1,1 +1,1 @@
-# tienda-api (demo de Orquesta)
+# tienda-api (demo de Zonda Terminal)

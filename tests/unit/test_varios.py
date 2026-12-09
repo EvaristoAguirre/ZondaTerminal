@@ -1,7 +1,7 @@
 import json
 
-from orquesta import config, revision
-from orquesta import divisiones as d
+from zonda import config, revision
+from zonda import divisiones as d
 
 
 class P:
@@ -44,4 +44,16 @@ def test_json_se_escribe_entero(tmp_path):
 
 
 def test_la_carpeta_de_datos_de_las_pruebas_no_es_la_real():
-    assert "orquesta-pruebas-" in str(config.DIR)
+    assert "zonda-pruebas-" in str(config.DIR)
+
+
+def test_el_entorno_de_las_terminales_trae_el_path_de_tu_bashrc(tmp_path, monkeypatch):
+    """git, los agentes y los hooks de husky se buscan con el PATH que arma tu .bashrc (nvm, ~/.local/bin…)."""
+    from zonda import sistema
+
+    (tmp_path / ".bashrc").write_text('echo "hola desde el bashrc"\nexport PATH="/opt/de-prueba/bin:$PATH"\n')
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(sistema, "SHELL", "/bin/bash")
+    monkeypatch.setattr(sistema, "_ENTORNO", None)
+    entorno = sistema.entorno_interactivo()
+    assert entorno["PATH"].startswith("/opt/de-prueba/bin:/"), entorno["PATH"][:60]

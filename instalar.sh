@@ -1,33 +1,46 @@
 #!/usr/bin/env bash
-# Instala Orquesta (la app) y orq (el comando) en tu usuario. No necesita sudo.
-#   el paquete  → ~/.local/share/orquesta/orquesta
-#   los comandos → ~/.local/bin/orquesta y ~/.local/bin/orq
+# Instala Zonda Terminal (la app) y zt (el comando) en tu usuario. No necesita sudo.
+#   el paquete   → ~/.local/share/zonda/zonda
+#   los comandos → ~/.local/bin/zonda y ~/.local/bin/zt
+#   el ícono y el acceso en el menú de aplicaciones
+# Si tenías Orquesta (el nombre anterior), no se toca mientras esté abierta: la primera vez que abras Zonda Terminal
+# se pasan tus proyectos y sesiones, y se borra la instalación vieja.
 set -euo pipefail
 ORIGEN="$(cd "$(dirname "$0")" && pwd)"
-DESTINO="$HOME/.local/share/orquesta"
+DESTINO="$HOME/.local/share/zonda"
+ID="ar.zonda.Terminal"
 
-rm -rf "$DESTINO/orquesta.nuevo"
+rm -rf "$DESTINO/zonda.nuevo"
 mkdir -p "$DESTINO"
-cp -r "$ORIGEN/src/orquesta" "$DESTINO/orquesta.nuevo"
-find "$DESTINO/orquesta.nuevo" -name __pycache__ -prune -exec rm -rf {} +
-rm -rf "$DESTINO/orquesta"
-mv "$DESTINO/orquesta.nuevo" "$DESTINO/orquesta"   # se reemplaza de una vez: los hooks nunca ven medio paquete
-install -Dm755 "$ORIGEN/bin/orquesta" "$HOME/.local/bin/orquesta"
-install -Dm755 "$ORIGEN/bin/orq" "$HOME/.local/bin/orq"
+cp -r "$ORIGEN/src/zonda" "$DESTINO/zonda.nuevo"
+find "$DESTINO/zonda.nuevo" -name __pycache__ -prune -exec rm -rf {} +
+rm -rf "$DESTINO/zonda"
+mv "$DESTINO/zonda.nuevo" "$DESTINO/zonda"   # se reemplaza de una vez: los hooks nunca ven medio paquete
+install -Dm755 "$ORIGEN/bin/zonda" "$HOME/.local/bin/zonda"
+install -Dm755 "$ORIGEN/bin/zt" "$HOME/.local/bin/zt"
+
+ICONOS="$HOME/.local/share/icons/hicolor"
+install -Dm644 "$ORIGEN/src/zonda/icono/zonda.svg" "$ICONOS/scalable/apps/$ID.svg"
+gtk-update-icon-cache -q -t "$ICONOS" 2>/dev/null || true
 
 APPS="$HOME/.local/share/applications"
 mkdir -p "$APPS"
-rm -f "$APPS/orquesta.desktop"   # versión vieja que abría Terminator
-cat > "$APPS/ar.orquesta.App.desktop" <<DESKTOP
+rm -f "$APPS/orquesta.desktop" "$APPS/ar.orquesta.App.desktop"   # los accesos de Orquesta, el nombre anterior
+cat > "$APPS/$ID.desktop" <<DESKTOP
 [Desktop Entry]
 Type=Application
-Name=Orquesta
+Name=Zonda Terminal
+GenericName=Terminales y agentes de código
 Comment=Tus proyectos con sus terminales y su agente (Claude Code, Codex o Gemini), siempre como los dejaste
-Exec=$HOME/.local/bin/orquesta
-Icon=utilities-terminal
+Keywords=terminal;claude;codex;gemini;agente;git;orquesta;
+Exec=$HOME/.local/bin/zonda
+Icon=$ID
 Terminal=false
-Categories=Development;
-StartupWMClass=ar.orquesta.App
+Categories=Development;TerminalEmulator;
+StartupWMClass=$ID
 DESKTOP
 update-desktop-database "$APPS" 2>/dev/null || true
-echo "Listo: busca «Orquesta» en tus aplicaciones o ejecuta: orquesta"
+echo "Listo: busca «Zonda Terminal» en tus aplicaciones o ejecuta: zonda"
+if [ -d "$HOME/.config/orquesta" ]; then
+  echo "Tenías Orquesta: ciérrala y abre Zonda Terminal; ahí se pasan tus proyectos, sesiones y conversaciones."
+fi

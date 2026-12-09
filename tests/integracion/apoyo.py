@@ -1,4 +1,4 @@
-"""Ayudas para los escenarios de interfaz: arrancan Orquesta de verdad, la manejan, contestan los diálogos y verifican.
+"""Ayudas para los escenarios de interfaz: arrancan Zonda de verdad, la manejan, contestan los diálogos y verifican.
 
 Cada escenario es un programa aparte (GTK necesita su propio proceso). Lo lanza tests/integracion/test_escenarios.py
 con una carpeta de datos temporal y agentes falsos en el PATH. Termina con código 0 si todas las verificaciones pasan.
@@ -12,17 +12,17 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "src"))
 
-from orquesta import config  # noqa: E402
+from zonda import config  # noqa: E402
 
-config.SCRIPT = REPO / "bin" / "orquesta"  # los hooks llaman al lanzador del repo
+config.SCRIPT = REPO / "bin" / "zonda"  # los hooks llaman al lanzador del repo
 
-from orquesta.app import Orquesta  # noqa: E402
-from orquesta.ui.gtk import GLib, Gtk  # noqa: E402
+from zonda.app import Zonda  # noqa: E402
+from zonda.ui.gtk import GLib, Gtk  # noqa: E402
 
 
 class Escenario:
     def __init__(self):
-        self.app = Orquesta()
+        self.app = Zonda()
         self.fallas, self.dialogos = [], []
         self.respuestas = []  # para los MessageDialog, en orden (si no hay: OK, o Cerrar)
         self.manejadores = []  # (comienzo del título, función) para los Gtk.Dialog con campos

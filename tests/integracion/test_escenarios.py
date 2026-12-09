@@ -1,10 +1,10 @@
-"""Escenarios de interfaz: abren Orquesta de verdad, cada uno en su proceso.
+"""Escenarios de interfaz: abren Zonda de verdad, cada uno en su proceso.
 
 Cada uno usa una carpeta de datos temporal, repos y un vault de ejemplo, y agentes falsos (tests/integracion/falsos)
 en el PATH: nunca toca tu configuración, tus proyectos ni tus cuentas. Los avisos del escritorio también son falsos.
 
 Si está broadwayd (viene con GTK 3), cada escenario corre en una pantalla invisible propia: no se te abren ventanas
-mientras trabajas. Con ORQUESTA_PRUEBAS_VISIBLES=1 corren en tu pantalla, para mirarlos.
+mientras trabajas. Con ZONDA_PRUEBAS_VISIBLES=1 corren en tu pantalla, para mirarlos.
 """
 
 import contextlib
@@ -20,7 +20,7 @@ import pytest
 from conftest import DATOS, REPO, RepoDePrueba
 
 AQUI = REPO / "tests" / "integracion"
-INVISIBLES = bool(shutil.which("broadwayd")) and os.environ.get("ORQUESTA_PRUEBAS_VISIBLES") != "1"
+INVISIBLES = bool(shutil.which("broadwayd")) and os.environ.get("ZONDA_PRUEBAS_VISIBLES") != "1"
 HAY_PANTALLA = INVISIBLES or bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
 pytestmark = [
     pytest.mark.gui,
@@ -67,8 +67,8 @@ def correr(escenario, tmp_path, *args):
     salida_dir.mkdir(exist_ok=True)
     entorno = dict(
         os.environ,
-        ORQUESTA_DIR=str(tmp_path / "cfg"),
-        ORQUESTA_TAREAS=str(tmp_path / "tareas"),
+        ZONDA_DIR=str(tmp_path / "cfg"),
+        ZONDA_TAREAS=str(tmp_path / "tareas"),
         XDG_CACHE_HOME=str(tmp_path / "cache"),
         FAKE_OUT=str(tmp_path / "falso.log"),
         GEMINI_FAKE_HOME=str(tmp_path / "gemini"),

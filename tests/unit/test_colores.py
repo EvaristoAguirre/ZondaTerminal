@@ -1,6 +1,6 @@
 import pytest
 
-from orquesta import colores as c
+from zonda import colores as c
 
 
 @pytest.fixture

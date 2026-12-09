@@ -1,17 +1,20 @@
-# Orquesta
+# Zonda Terminal
+
+<img src="src/zonda/icono/zonda.svg" width="96" alt="El ícono de Zonda Terminal">
 
 Tus proyectos, cada uno con sus terminales y su agente de código (Claude Code, Codex o Gemini CLI), en una sola
 ventana. La sesión se guarda sola: al volver a abrir, aunque hayas apagado la PC, cada proyecto vuelve con sus
 paneles, cada agente retoma su conversación y cada terminal vuelve a su carpeta con lo que tenía en pantalla.
 
-Es una app de escritorio para Linux (GTK 3), hecha en Python.
+Es una app de escritorio para Linux (GTK 3), hecha en Python. Antes se llamaba Orquesta; el zonda es el viento de la
+cordillera.
 
 ## Qué hace
 
 - **Proyectos y tareas.** Cada proyecto tiene sus paneles (terminales, agentes o comandos como `npm run dev`),
   divididos al lado o abajo. En un repo git, cada *tarea* es un `git worktree` con su propia rama, su agente y su
   terminal: varios agentes trabajan a la vez sin pisarse, y al terminar se fusiona y se borra.
-- **Agentes.** Claude Code, Codex CLI o Gemini CLI, a elección por proyecto. Orquesta sabe si cada uno está
+- **Agentes.** Claude Code, Codex CLI o Gemini CLI, a elección por proyecto. Zonda sabe si cada uno está
   trabajando, terminó o te pide permiso (y te avisa), y al reabrir retoma su conversación.
 - **Cambios.** El diff del proyecto con comentarios por línea que se le mandan al agente; commit (con mensaje escrito
   por el agente si quieres), push, pull y fetch.
@@ -23,8 +26,8 @@ Es una app de escritorio para Linux (GTK 3), hecha en Python.
   renombrar y mover arreglando los enlaces, buscar.
 - **Temas** Rústico y Brisa, modo claro y oscuro.
 
-El [manual de uso](src/orquesta/manual/manual.md), con capturas, se abre en PDF desde la app: ☰ → **Manual de uso**
-(o <kbd>F1</kbd>). **Acerca de Orquesta**, en el mismo menú, muestra la versión.
+El [manual de uso](src/zonda/manual/manual.md), con capturas, se abre en PDF desde la app: ☰ → **Manual de uso**
+(o <kbd>F1</kbd>). **Acerca de Zonda Terminal**, en el mismo menú, muestra la versión.
 
 ## Requisitos
 
@@ -37,7 +40,7 @@ El [manual de uso](src/orquesta/manual/manual.md), con capturas, se abre en PDF 
   ```
 
 - Opcional: [Claude Code](https://claude.com/claude-code), [Codex CLI](https://developers.openai.com/codex/cli) o
-  [Gemini CLI](https://geminicli.com). Si eliges uno que no está instalado, Orquesta te dice cómo instalarlo.
+  [Gemini CLI](https://geminicli.com). Si eliges uno que no está instalado, Zonda te dice cómo instalarlo.
 
 ## Instalar
 
@@ -45,30 +48,36 @@ El [manual de uso](src/orquesta/manual/manual.md), con capturas, se abre en PDF 
 ./instalar.sh
 ```
 
-Copia el paquete a `~/.local/share/orquesta` y los comandos `orquesta` (la app) y `orq` (manejar proyectos desde la
-terminal) a `~/.local/bin`. No necesita `sudo`. Para actualizar, vuelve a correrlo y reinicia la app.
+Copia el paquete a `~/.local/share/zonda` y los comandos `zonda` (la app) y `zt` (manejar proyectos desde la
+terminal) a `~/.local/bin`, más el ícono y el acceso en el menú de aplicaciones. No necesita `sudo`. Para actualizar,
+vuelve a correrlo y reinicia la app.
+
+Si usabas Orquesta (el nombre anterior), ciérrala y abre Zonda Terminal: la primera vez se pasan solos tus proyectos,
+sesiones y conversaciones de `~/.config/orquesta` a `~/.config/zonda`, y se borra la instalación vieja. Si Orquesta
+sigue abierta, Zonda te pide que la cierres primero y no toca nada.
 
 ## Dónde guarda las cosas
 
-En `~/.config/orquesta/` (o `$ORQUESTA_DIR`):
+En `~/.config/zonda/` (o `$ZONDA_DIR`):
 
 | Archivo | Qué es |
 |---|---|
-| `proyectos.json` | Tus proyectos y tareas (compartido con `orq`). |
+| `proyectos.json` | Tus proyectos y tareas (compartido con `zt`). |
 | `sesion.json` | Lo que tenías abierto: paneles, carpetas, conversaciones, tema. |
 | `scroll/` | Lo que había en pantalla en cada terminal. |
 | `eventos/` | Lo que reporta cada agente (trabajando, te espera, pide permiso). |
-| `orquesta.log` | Errores que no cortan la app pero conviene poder ver. |
+| `zonda.log` | Errores que no cortan la app pero conviene poder ver. |
 
-Las carpetas de las tareas van en `~/orquesta-tareas/<proyecto>/<tarea>` (o `$ORQUESTA_TAREAS`).
+Las carpetas de las tareas van en `~/zonda-tareas/<proyecto>/<tarea>` (o `$ZONDA_TAREAS`).
 
 ## Cómo está armado
 
 ```
-bin/orquesta          lanzador: busca el paquete (en el repo o instalado) y arranca
-bin/orq               el comando para manejar proyectos desde la terminal
-src/orquesta/
+bin/zonda             lanzador: busca el paquete (en el repo o instalado) y arranca
+bin/zt                el comando para manejar proyectos desde la terminal
+src/zonda/
   cli.py              punto de entrada; con --hook responde a los agentes sin cargar GTK
+  mudanza.py          la mudanza desde Orquesta, el nombre anterior
   config.py           rutas y JSON
   sistema.py          el entorno de tus terminales, procesos de cada panel, avisos del escritorio
   agentes.py          Claude Code, Codex y Gemini CLI: cómo se abren, retoman y avisan
@@ -83,6 +92,7 @@ src/orquesta/
   ui/                 la interfaz GTK: tema, íconos, panel, proyecto, revisor (Cambios),
                       explorador, notas (Vault), detalle de commit, acciones de git
   app.py              la ventana principal, la sesión y los atajos
+  icono/              el ícono (SVG)
   manual/             el manual de uso: manual.md (lo que se edita), sus capturas y manual.pdf
 herramientas/manual/  genera las capturas (con datos de demo) y el PDF del manual
 tests/
@@ -99,7 +109,7 @@ La lógica (git, agentes, notas) no depende de la interfaz, así se prueba sola.
 ```bash
 python3 -m venv --system-site-packages .venv      # --system-site-packages: usa el GTK del sistema
 .venv/bin/pip install ruff pytest
-bin/orquesta                                       # corre la app desde el repo
+bin/zonda                                          # corre la app desde el repo
 ```
 
 Pruebas:
@@ -113,9 +123,9 @@ Las pruebas nunca tocan tu configuración ni tus proyectos: usan una carpeta de 
 ejemplo, y agentes y avisos falsos (`tests/integracion/falsos/`). Cada escenario deja su informe en `tests/salida/`.
 Los escenarios de interfaz abren la app de verdad, pero en una pantalla invisible (`broadwayd`, del paquete
 `libgtk-3-bin`): puedes seguir trabajando mientras corren. Para verlos en tu pantalla:
-`ORQUESTA_PRUEBAS_VISIBLES=1 .venv/bin/pytest`.
+`ZONDA_PRUEBAS_VISIBLES=1 .venv/bin/pytest`.
 
-El manual se escribe en `src/orquesta/manual/manual.md`; la app abre `manual.pdf`, que sale de ese Markdown. Después
+El manual se escribe en `src/zonda/manual/manual.md`; la app abre `manual.pdf`, que sale de ese Markdown. Después
 de cambiar el texto, rehaz el PDF y commitea los dos (una prueba avisa si quedaron distintos):
 
 ```bash
@@ -132,9 +142,9 @@ Cuando cambie la interfaz, rehaz también las capturas (al terminar rehace el PD
 .venv/bin/python herramientas/manual/capturas.py
 ```
 
-Arma en una carpeta temporal una usuaria de demo con sus proyectos, repos, tareas y notas, abre Orquesta en una
-pantalla invisible, la maneja y guarda las capturas en `src/orquesta/manual/img/`. No usa ni muestra nada tuyo, y no
-molesta a la Orquesta que tengas abierta.
+Arma en una carpeta temporal una usuaria de demo con sus proyectos, repos, tareas y notas, abre Zonda en una
+pantalla invisible, la maneja y guarda las capturas en `src/zonda/manual/img/`. No usa ni muestra nada tuyo, y no
+molesta a la Zonda que tengas abierta.
 
 Estilo:
 

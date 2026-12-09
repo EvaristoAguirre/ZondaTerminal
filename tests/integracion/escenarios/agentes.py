@@ -7,10 +7,10 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from apoyo import Escenario  # noqa: E402
 
-from orquesta import config  # noqa: E402
-from orquesta.ui import panel as modulo_panel  # noqa: E402
-from orquesta.ui import proyecto as modulo_proyecto
-from orquesta.ui.gtk import Gtk, Vte  # noqa: E402
+from zonda import config  # noqa: E402
+from zonda.ui import panel as modulo_panel  # noqa: E402
+from zonda.ui import proyecto as modulo_proyecto
+from zonda.ui.gtk import Gtk, Vte  # noqa: E402
 
 REPO = sys.argv[1]
 transiciones = []

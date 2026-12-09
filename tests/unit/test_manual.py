@@ -3,9 +3,9 @@
 import re
 from datetime import date
 
-import orquesta
-from orquesta.manual import CARPETA, FUENTE, PDF, bloques, html_manual, pdf_al_dia, secciones, titulos_con_lo_suyo
-from orquesta.ui.acerca import componentes
+import zonda
+from zonda.manual import CARPETA, FUENTE, PDF, bloques, html_manual, pdf_al_dia, secciones, titulos_con_lo_suyo
+from zonda.ui.acerca import componentes
 
 TEXTO = FUENTE.read_text(encoding="utf-8")
 
@@ -36,7 +36,7 @@ def test_el_indice_nombra_cada_seccion_y_lleva_su_pagina():
 
 def test_la_portada_lleva_la_version_y_la_fecha():
     html = html_manual(hoy=date(2026, 12, 9))
-    assert f"Versión {orquesta.__version__} · diciembre de 2026" in html
+    assert f"Versión {zonda.__version__} · diciembre de 2026" in html
     portada = html[html.index('<section class="portada">') : html.index("</section>")]
     assert "<h1" in portada and "En este manual" in portada and "<h2" not in portada
 
@@ -70,8 +70,8 @@ def test_los_parrafos_van_en_una_sola_linea():
     assert cortados == []
 
 
-def test_acerca_de_empieza_por_la_version_de_orquesta():
+def test_acerca_de_empieza_por_la_version_de_la_app():
     filas = componentes()
-    assert filas[0] == ("Orquesta", orquesta.__version__)
-    assert [nombre for nombre, _ in filas] == ["Orquesta", "Python", "GTK", "VTE", "WebKitGTK", "git"]
+    assert filas[0] == ("Zonda Terminal", zonda.__version__)
+    assert [nombre for nombre, _ in filas] == ["Zonda Terminal", "Python", "GTK", "VTE", "WebKitGTK", "git"]
     assert all(version for _, version in filas)

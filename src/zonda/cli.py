@@ -1,0 +1,49 @@
+"""Punto de entrada. `zonda --hook …` lo llaman los agentes en cada evento: responde rápido, sin cargar GTK."""
+
+import sys
+from pathlib import Path
+
+
+def main(argv=None):
+    argv = sys.argv if argv is None else argv
+    from zonda import registro
+
+    if argv[1:2] == ["--hook"]:
+        registro.preparar()
+        from zonda.hooks import modo_hook
+
+        modo_hook()
+        return 0
+    from zonda import config, mudanza
+
+    config.SCRIPT = Path(argv[0]).resolve()  # los hooks y el autoarranque vuelven a llamar a este ejecutable
+    try:
+        mudanza_hecha = mudanza.mudar()  # antes que el registro: él crea la carpeta nueva
+    except OSError as e:
+        return explicar("No se pudieron pasar tus datos de Orquesta", f"{e}\n\nTus datos siguen en {mudanza.VIEJA}.")
+    registro.preparar()
+    if mudanza_hecha == "esperar":
+        return explicar(
+            "Primero cierra Orquesta",
+            "Zonda Terminal es la nueva versión de Orquesta. Ciérrala (tus proyectos quedan guardados) y vuelve a abrir "
+            "Zonda Terminal: ahí se pasan tus proyectos, sesiones y conversaciones.",
+        )
+    from zonda.app import Zonda
+
+    return Zonda().run([argv[0]])
+
+
+def explicar(titulo, texto):
+    """Un aviso antes de abrir la ventana (y no se abre)."""
+    from zonda.ui.gtk import Gtk
+
+    d = Gtk.MessageDialog(message_type=Gtk.MessageType.INFO, buttons=Gtk.ButtonsType.CLOSE, text=titulo)
+    d.format_secondary_text(texto)
+    d.set_title("Zonda Terminal")
+    d.run()
+    d.destroy()
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

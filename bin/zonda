@@ -1,0 +1,14 @@
+#!/usr/bin/python3
+"""Lanzador de Zonda Terminal: busca el paquete (en el repo o instalado) y arranca."""
+import sys
+from pathlib import Path
+
+AQUI = Path(__file__).resolve().parent
+for candidato in (AQUI.parent / "src", Path.home() / ".local/share/zonda"):
+    if (candidato / "zonda" / "__init__.py").exists():
+        sys.path.insert(0, str(candidato))
+        break
+
+from zonda.cli import main  # noqa: E402
+
+sys.exit(main())
