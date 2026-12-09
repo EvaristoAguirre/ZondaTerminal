@@ -1,22 +1,50 @@
-"""Escenarios de interfaz: abren Orquesta de verdad, cada uno en su proceso (hace falta una pantalla).
+"""Escenarios de interfaz: abren Orquesta de verdad, cada uno en su proceso.
 
 Cada uno usa una carpeta de datos temporal, repos y un vault de ejemplo, y agentes falsos (tests/integracion/falsos)
-en el PATH: nunca toca tu configuración, tus proyectos ni tus cuentas.
+en el PATH: nunca toca tu configuración, tus proyectos ni tus cuentas. Los avisos del escritorio también son falsos.
+
+Si está broadwayd (viene con GTK 3), cada escenario corre en una pantalla invisible propia: no se te abren ventanas
+mientras trabajas. Con ORQUESTA_PRUEBAS_VISIBLES=1 corren en tu pantalla, para mirarlos.
 """
 
+import contextlib
 import json
 import os
 import shutil
 import subprocess
 import sys
+import time
 
 import pytest
 
 from conftest import DATOS, REPO, RepoDePrueba
 
 AQUI = REPO / "tests" / "integracion"
-HAY_PANTALLA = bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
-pytestmark = [pytest.mark.gui, pytest.mark.skipif(not HAY_PANTALLA, reason="hace falta una pantalla (DISPLAY o WAYLAND_DISPLAY)")]
+INVISIBLES = bool(shutil.which("broadwayd")) and os.environ.get("ORQUESTA_PRUEBAS_VISIBLES") != "1"
+HAY_PANTALLA = INVISIBLES or bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
+pytestmark = [
+    pytest.mark.gui,
+    pytest.mark.skipif(not HAY_PANTALLA, reason="hace falta una pantalla, o broadwayd (paquete libgtk-3-bin)"),
+]
+
+
+@contextlib.contextmanager
+def pantalla_invisible():
+    """Un broadwayd para un solo escenario: la app corre de verdad pero no aparece en tu pantalla.
+    Uno por escenario porque broadwayd a veces se cae cuando una app se cierra."""
+    for n in range(70, 99):
+        proceso = subprocess.Popen(["broadwayd", f":{n}"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        time.sleep(0.4)
+        if proceso.poll() is None:  # si salió enseguida, ese número estaba ocupado
+            break
+    else:
+        pytest.fail("no se pudo abrir una pantalla invisible (broadwayd)")
+    try:
+        yield {"GDK_BACKEND": "broadway", "BROADWAY_DISPLAY": f":{n}", "NO_AT_BRIDGE": "1"}
+    finally:
+        proceso.terminate()
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            proceso.wait(5)
 
 
 def configurar(tmp_path, proyectos, **ventana):
@@ -46,13 +74,16 @@ def correr(escenario, tmp_path, *args):
         GEMINI_FAKE_HOME=str(tmp_path / "gemini"),
         PATH=f"{AQUI / 'falsos'}{os.pathsep}{os.environ['PATH']}",
     )
-    r = subprocess.run(
-        [sys.executable, str(AQUI / "escenarios" / escenario), *map(str, args)],
-        env=entorno,
-        capture_output=True,
-        text=True,
-        timeout=420,
-    )
+    with pantalla_invisible() if INVISIBLES else contextlib.nullcontext() as pantalla:
+        if pantalla:
+            entorno = {k: v for k, v in entorno.items() if k not in ("DISPLAY", "WAYLAND_DISPLAY")} | pantalla
+        r = subprocess.run(
+            [sys.executable, str(AQUI / "escenarios" / escenario), *map(str, args)],
+            env=entorno,
+            capture_output=True,
+            text=True,
+            timeout=420,
+        )
     ruido = ("Gtk-WARNING", "Gtk-CRITICAL", "Gdk-WARNING", "DeprecationWarning", "get_window_title")
     errores = "\n".join(linea for linea in r.stderr.splitlines() if not any(x in linea for x in ruido))
     (salida_dir / f"{escenario[:-3]}.txt").write_text(r.stdout + "\n" + errores)
