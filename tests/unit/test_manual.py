@@ -44,7 +44,8 @@ def test_la_portada_lleva_la_version_y_la_fecha():
 def test_el_manual_se_dibuja_en_claro_con_sus_capturas_y_los_avisos():
     html = html_manual()
     assert html.startswith("<!doctype html>") and 'data-modo="claro"' in html
-    assert html.count("<img") == TEXTO.count("![")
+    assert html.count("<img") == TEXTO.count("![") + TEXTO.count("<img ")
+    assert f'<img src="{zonda.ICONO.as_uri()}"' in html, "el ícono va en la portada"
     assert "<kbd>F1</kbd>" in html
     for aviso in ("necesita tu permiso", "Claude te espera", "Claude trabajando…", "hay salida nueva"):
         assert aviso in html, aviso

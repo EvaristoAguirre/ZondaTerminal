@@ -1,3 +1,5 @@
+<img src="../icono/zonda.svg" width="96" alt="El ícono de Zonda Terminal">
+
 # Manual de Zonda Terminal
 
 Zonda Terminal junta en una sola ventana tus proyectos, cada uno con sus terminales y su agente de código (Claude Code, Codex o Gemini CLI). Mientras un agente trabaja en un proyecto, tú sigues en otro: Zonda te avisa cuando alguno termina o te pide permiso. Al cerrarla, aunque apagues la PC, todo vuelve como lo dejaste.
