@@ -17,4 +17,4 @@ Datos en ~/.config/orquesta/ (o $ORQUESTA_DIR):
 Las carpetas de las tareas van en ~/orquesta-tareas/<proyecto>/<tarea> (o $ORQUESTA_TAREAS).
 """
 
-__version__ = "0.4.0"
+__version__ = "0.5.0"
