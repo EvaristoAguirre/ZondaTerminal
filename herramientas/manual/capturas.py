@@ -596,7 +596,8 @@ def main():
             broadway.terminate()
     finally:
         shutil.rmtree(base, ignore_errors=True)
-    print(f"\nCapturas en {DESTINO.relative_to(REPO)}")
+    print(f"\nCapturas en {DESTINO.relative_to(REPO)}. Ahora, el PDF del manual:", flush=True)
+    subprocess.run([sys.executable, str(AQUI / "pdf.py")], check=False)
 
 
 if __name__ == "__main__":

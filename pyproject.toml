@@ -24,7 +24,7 @@ where = ["src"]
 version = {attr = "orquesta.__version__"}   # la versión vive en un solo lugar
 
 [tool.setuptools.package-data]
-orquesta = ["manual/*.md", "manual/img/*.png"]
+orquesta = ["manual/*.md", "manual/manual.pdf", "manual/huella", "manual/img/*.png"]
 
 [tool.ruff]
 line-length = 130

@@ -23,7 +23,7 @@ Es una app de escritorio para Linux (GTK 3), hecha en Python.
   renombrar y mover arreglando los enlaces, buscar.
 - **Temas** Rústico y Brisa, modo claro y oscuro.
 
-El [manual de uso](src/orquesta/manual/manual.md), con capturas, está también dentro de la app: ☰ → **Manual de uso**
+El [manual de uso](src/orquesta/manual/manual.md), con capturas, se abre en PDF desde la app: ☰ → **Manual de uso**
 (o <kbd>F1</kbd>). **Acerca de Orquesta**, en el mismo menú, muestra la versión.
 
 ## Requisitos
@@ -83,8 +83,8 @@ src/orquesta/
   ui/                 la interfaz GTK: tema, íconos, panel, proyecto, revisor (Cambios),
                       explorador, notas (Vault), detalle de commit, acciones de git
   app.py              la ventana principal, la sesión y los atajos
-  manual/             el manual de uso (Markdown) y sus capturas
-herramientas/manual/  genera las capturas del manual con datos de demo
+  manual/             el manual de uso: manual.md (lo que se edita), sus capturas y manual.pdf
+herramientas/manual/  genera las capturas (con datos de demo) y el PDF del manual
 tests/
   unit/               la lógica, sin pantalla (medio segundo)
   integracion/        escenarios que abren la app de verdad y la manejan
@@ -115,7 +115,18 @@ Los escenarios de interfaz abren la app de verdad, pero en una pantalla invisibl
 `libgtk-3-bin`): puedes seguir trabajando mientras corren. Para verlos en tu pantalla:
 `ORQUESTA_PRUEBAS_VISIBLES=1 .venv/bin/pytest`.
 
-Capturas del manual:
+El manual se escribe en `src/orquesta/manual/manual.md`; la app abre `manual.pdf`, que sale de ese Markdown. Después
+de cambiar el texto, rehaz el PDF y commitea los dos (una prueba avisa si quedaron distintos):
+
+```bash
+.venv/bin/python herramientas/manual/pdf.py
+```
+
+Lo dibuja con el mismo motor que las notas del Vault (WebKitGTK) en una pantalla invisible y lo imprime en A4. Si
+están Ghostscript (`gs`) y `pdftotext` (poppler-utils), además lo deja liviano, con números de página, el índice con
+enlaces y marcadores.
+
+Cuando cambie la interfaz, rehaz también las capturas (al terminar rehace el PDF solo):
 
 ```bash
 .venv/bin/python herramientas/manual/capturas.py
@@ -123,7 +134,7 @@ Capturas del manual:
 
 Arma en una carpeta temporal una usuaria de demo con sus proyectos, repos, tareas y notas, abre Orquesta en una
 pantalla invisible, la maneja y guarda las capturas en `src/orquesta/manual/img/`. No usa ni muestra nada tuyo, y no
-molesta a la Orquesta que tengas abierta. Vuelve a correrlo cuando cambie la interfaz.
+molesta a la Orquesta que tengas abierta.
 
 Estilo:
 
