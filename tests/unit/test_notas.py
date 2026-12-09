@@ -2,10 +2,10 @@ import re
 
 import pytest
 
-from orquesta.archivos import leer_texto
-from orquesta.notas.boveda import Boveda
-from orquesta.notas.markdown import Markdown
-from orquesta.notas.texto import frontmatter, lineas_md, reescribir_enlaces, seccion
+from zonda.archivos import leer_texto
+from zonda.notas.boveda import Boveda
+from zonda.notas.markdown import Markdown
+from zonda.notas.texto import frontmatter, lineas_md, reescribir_enlaces, seccion
 
 
 @pytest.fixture

@@ -1,0 +1,67 @@
+"""Rutas de los datos de Zonda Terminal, lectura y escritura de JSON y textos chicos."""
+
+import json
+import os
+import re
+import sys
+from pathlib import Path
+
+HOME = Path.home()
+DIR = Path(os.environ.get("ZONDA_DIR") or HOME / ".config" / "zonda")
+PROYECTOS = DIR / "proyectos.json"
+SESION = DIR / "sesion.json"
+EVENTOS = DIR / "eventos"
+SCROLL = DIR / "scroll"
+HOOKS = DIR / "claude-hooks.json"
+GEMINI_SETTINGS = DIR / "gemini-settings.json"
+
+
+def _tareas():
+    if os.environ.get("ZONDA_TAREAS"):
+        return Path(os.environ["ZONDA_TAREAS"])
+    # Las tareas creadas cuando la app se llamaba Orquesta se quedan ahí: mover un worktree rompe sus enlaces con git.
+    vieja, nueva = HOME / "orquesta-tareas", HOME / "zonda-tareas"
+    if vieja.is_dir() and any(vieja.iterdir()) and not nueva.exists():
+        return vieja
+    return nueva
+
+
+TAREAS = _tareas()
+# El ejecutable de Zonda (lo usan los hooks y el autoarranque). Lo fija zonda.cli al arrancar.
+SCRIPT = Path(sys.argv[0]).resolve()
+AUTOSTART = Path(os.environ.get("XDG_CONFIG_HOME") or HOME / ".config") / "autostart" / "zonda.desktop"
+
+NOMBRE_VALIDO = re.compile(r"^[\w.-]+$")
+LINEAS_GUARDADAS = 3000
+PREPARACION = [  # si el proyecto tiene este archivo, se sugiere este comando para preparar cada tarea
+    ("pnpm-lock.yaml", "pnpm install"),
+    ("yarn.lock", "yarn install"),
+    ("bun.lock", "bun install"),
+    ("bun.lockb", "bun install"),
+    ("package-lock.json", "npm install"),
+    ("uv.lock", "uv sync"),
+    ("poetry.lock", "poetry install"),
+    ("requirements.txt", "python3 -m venv .venv && .venv/bin/pip install -r requirements.txt"),
+]
+
+
+def leer_json(ruta, defecto):
+    try:
+        return json.loads(Path(ruta).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return defecto
+
+
+def escribir_json(ruta, datos):
+    ruta = Path(ruta)
+    ruta.parent.mkdir(parents=True, exist_ok=True)
+    tmp = ruta.with_name(f".{ruta.name}.tmp")
+    tmp.write_text(json.dumps(datos, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    tmp.replace(ruta)
+
+
+def sugerir_preparacion(ruta):
+    for archivo, cmd in PREPARACION:
+        if (Path(ruta) / archivo).exists():
+            return cmd
+    return ""

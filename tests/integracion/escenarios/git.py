@@ -7,9 +7,9 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from apoyo import Escenario  # noqa: E402
 
-from orquesta import git as g  # noqa: E402
-from orquesta.conflictos import partes_conflicto  # noqa: E402
-from orquesta.ui.gtk import Gtk  # noqa: E402
+from zonda import git as g  # noqa: E402
+from zonda.conflictos import partes_conflicto  # noqa: E402
+from zonda.ui.gtk import Gtk  # noqa: E402
 
 REPO = sys.argv[1]
 MERGE_HEAD = os.path.join(REPO, ".git", "MERGE_HEAD")

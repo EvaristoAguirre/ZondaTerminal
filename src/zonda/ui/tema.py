@@ -1,0 +1,241 @@
+"""Temas Rústico y Brisa: CSS, botones con ícono y estilos propios de cada widget."""
+
+import logging
+import os
+import re
+
+from zonda.colores import TEMA, tono, tono_css
+from zonda.config import HOME
+from zonda.ui.gtk import Gio, GLib, Gtk
+
+log = logging.getLogger(__name__)
+
+# Lo que viaja al arrastrar una fila de la lista de proyectos (solo dentro de la app)
+OBJETIVO_ARRASTRE = Gtk.TargetEntry.new("ZONDA_FILA", Gtk.TargetFlags.SAME_APP, 0)
+
+CSS = b"""
+.barra-proyecto { padding: 4px 8px; border-bottom: 1px solid alpha(@theme_fg_color, 0.08); }
+.barra-proyecto button { padding: 2px 8px; }
+.panel { border: 1px solid alpha(@theme_fg_color, 0.06); }
+.panel.activo { border-color: alpha(@theme_selected_bg_color, 0.9); }
+.cabecera-panel { padding: 1px 4px 1px 8px; background: alpha(@theme_fg_color, 0.05); }
+.cabecera-panel label { font-size: smaller; }
+.panel.activo .cabecera-panel { background: alpha(@theme_selected_bg_color, 0.25); }
+.fila-proyecto { padding: 8px 10px; }
+.fila-tarea { padding: 5px 10px 5px 26px; }
+.fila-proyecto .ruta { font-size: smaller; opacity: 0.55; }
+.agregar-proyecto { margin: 4px 6px; padding: 6px 10px; opacity: 0.7; }
+.agregar-proyecto:hover { opacity: 1; }
+.fila-proyecto.cerrado .nombre { opacity: 0.45; }
+.info-git { font-size: smaller; opacity: 0.75; }
+.estado { font-size: smaller; }
+.estado-atencion { color: #ffa348; }
+.estado-listo { color: #57e389; }
+.estado-trabajando { color: #62a0ea; }
+.estado-actividad { opacity: 0.6; }
+.vacio { opacity: 0.7; }
+.zona-comentarios { border-top: 1px solid alpha(@theme_fg_color, 0.12); background: alpha(#f9e2af, 0.06); }
+.archivo-diff { padding: 4px 8px; }
+.archivo-diff .dir { opacity: 0.5; font-size: smaller; }
+.diff textview text { background: #16161c; }
+.punto-color { padding: 0 3px; min-height: 0; min-width: 0; }
+.punto-color label { font-size: 1.15em; }
+.cabecera-panel button { padding: 0 2px; min-height: 0; min-width: 0; }
+.barra-busqueda { padding: 3px 6px; background: alpha(@theme_fg_color, 0.06); border-bottom: 1px solid alpha(@theme_fg_color, 0.1); }
+.barra-busqueda button { padding: 2px 6px; min-height: 0; }
+.zona-commit { border-top: 1px solid alpha(@theme_fg_color, 0.12); }
+.zona-commit button { padding: 2px 8px; }
+.lateral-notas { border-right: 1px solid alpha(@theme_fg_color, 0.08); }
+.aviso-conflicto { background: alpha(#e5534b, 0.15); border-bottom: 1px solid alpha(#e5534b, 0.4); padding: 6px 10px; }
+.bloque-conflicto button { padding: 1px 10px; min-height: 0; }
+.notas { background: #1b1b22; }
+"""
+
+
+ETIQUETAS_COLOR = []  # (buffer, nombre, colores en oscuro): al cambiar de modo se vuelven a pintar
+
+
+def etiqueta_color(buf, nombre, **props):
+    """buf.create_tag con colores que siguen el modo claro/oscuro."""
+    colores = {k: v for k, v in props.items() if k in ("foreground", "background", "paragraph_background")}
+    ETIQUETAS_COLOR.append((buf, nombre, colores))
+    return buf.create_tag(nombre, **{**props, **{k: tono(v) for k, v in colores.items()}})
+
+
+def recolorear_etiquetas():
+    for buf, nombre, colores in ETIQUETAS_COLOR:
+        tag = buf.get_tag_table().lookup(nombre)
+        if tag:
+            for clave, valor in colores.items():
+                tag.set_property(clave, tono(valor))
+
+
+TEMA_GTK = {}  # el tema de GTK de tu escritorio, para volver a él en modo oscuro
+
+
+def existe_tema_gtk(nombre):
+    if nombre in ("Adwaita", "HighContrast"):
+        return True
+    datos = [str(HOME / ".themes"), str(HOME / ".local/share/themes")] + [
+        os.path.join(d, "themes") for d in (os.environ.get("XDG_DATA_DIRS") or "/usr/local/share:/usr/share").split(":")
+    ]
+    return any(os.path.isdir(os.path.join(d, nombre, "gtk-3.0")) for d in datos)
+
+
+def poner_variante_gtk(claro):
+    """El tema de GTK en su versión clara u oscura: Yaru-blue-dark ↔ Yaru-blue (si no existe, Adwaita)."""
+    ajustes = Gtk.Settings.get_default()
+    original = TEMA_GTK.setdefault("sistema", ajustes.get_property("gtk-theme-name") or "Adwaita")
+    if claro:
+        base = original[:-5] if original.lower().endswith("-dark") else original
+        nombre = base if existe_tema_gtk(base) else "Adwaita"
+    else:
+        nombre = original
+    if ajustes.get_property("gtk-theme-name") != nombre:
+        ajustes.set_property("gtk-theme-name", nombre)
+    ajustes.set_property("gtk-application-prefer-dark-theme", not claro)
+
+
+CSS_BRISA = b"""
+window.brisa { background-color: #121218; color: #e7e5f0; }
+window.brisa label, window.brisa button, window.brisa entry, window.brisa menuitem { font-family: "Ubuntu Sans", "Noto Sans", "Cantarell", sans-serif; }
+window.brisa headerbar { background: #121218; background-image: none; border: none; box-shadow: none; min-height: 46px; padding: 0 10px; }
+window.brisa headerbar .title { font-weight: 700; }
+window.brisa headerbar .subtitle { color: #8f8ba0; }
+window.brisa button { background: transparent; background-image: none; border: none; box-shadow: none; text-shadow: none;
+                      -gtk-icon-shadow: none; border-radius: 0; padding: 5px 10px; color: #d9d6e6; }
+window.brisa button:hover { background: alpha(#a78bfa, 0.13); }
+window.brisa button:active, window.brisa button:checked { background: alpha(#a78bfa, 0.25); color: #e6dcff; }
+window.brisa button:disabled { color: alpha(#d9d6e6, 0.35); background: transparent; }
+window.brisa button.solo-icono { padding: 6px 8px; }
+window.brisa button.solo-icono label { font-size: 1.15em; }
+window.brisa button.suggested-action { background: #a78bfa; color: #19142b; border-radius: 0; padding: 5px 14px; font-weight: 700; }
+window.brisa button.suggested-action:hover { background: #baa4fc; }
+window.brisa button.suggested-action:disabled { background: alpha(#a78bfa, 0.3); color: alpha(#19142b, 0.6); }
+window.brisa button.destructive-action { background: alpha(#f38ba8, 0.16); color: #f5a3b9; border-radius: 0; }
+window.brisa .linked > button { border-radius: 0; background: #1f1f29; }
+window.brisa .linked > button:first-child { border-radius: 0; }
+window.brisa .linked > button:last-child { border-radius: 0; }
+window.brisa .linked > button:only-child { border-radius: 0; }
+window.brisa .linked > button:hover { background: #2a2836; }
+window.brisa .linked > button:checked { background: alpha(#a78bfa, 0.3); color: #ece4ff; }
+window.brisa .linked > button.suggested-action { background: #a78bfa; color: #19142b; }
+window.brisa .linked > button.suggested-action:hover { background: #baa4fc; }
+window.brisa .linked > button.suggested-action:disabled { background: alpha(#a78bfa, 0.22); color: alpha(#e7e5f0, 0.45); }
+window.brisa list { background: #17171e; }
+window.brisa .zona-commit textview text { background: #1f1f29; color: #e7e5f0; }
+window.brisa stackswitcher > button { padding: 5px 12px; }
+window.brisa entry { background: #1f1f29; background-image: none; border: 1px solid #2b2b37; border-radius: 0; box-shadow: none;
+                     color: #e7e5f0; padding: 4px 10px; min-height: 30px; }
+window.brisa entry:focus { border-color: #a78bfa; box-shadow: 0 0 0 1px alpha(#a78bfa, 0.35); }
+window.brisa .barra-lateral, window.brisa .barra-lateral list { background: #17171e; }
+window.brisa .barra-lateral list row { margin: 2px 8px; border-radius: 0; }
+window.brisa .barra-lateral list row:first-child { margin-top: 8px; }
+window.brisa .fila-proyecto { padding: 8px 10px; border: none; }
+window.brisa .fila-proyecto.fila-tarea { padding: 5px 10px 5px 26px; }
+window.brisa list row:hover { background: alpha(#ffffff, 0.045); }
+window.brisa list row:selected { background: alpha(#a78bfa, 0.2); color: #e7e5f0; }
+window.brisa list row:selected .nombre { color: #e2d7ff; }
+window.brisa .fila-proyecto .ruta { opacity: 0.5; }
+window.brisa paned > separator { background: #121218; background-image: none; border: none; min-width: 6px; min-height: 6px; }
+window.brisa .panel { border: 1px solid #262631; border-radius: 0; margin: 2px; padding: 0 3px 6px 3px; background: #15151c; }
+window.brisa .panel.activo { border-color: alpha(#a78bfa, 0.75); }
+window.brisa .cabecera-panel { background: #1b1b24; border-radius: 0; margin: 0 -3px 0 -3px; padding: 3px 6px 3px 12px; }
+window.brisa .panel.activo .cabecera-panel { background: alpha(#a78bfa, 0.15); }
+window.brisa .barra-proyecto { background: #121218; border: none; padding: 8px 10px 6px 10px; }
+window.brisa .info-git { color: #9894ab; opacity: 1; }
+window.brisa .estado-trabajando { color: #a78bfa; }
+window.brisa .zona-commit { background: #17171e; border: none; border-radius: 0; margin: 6px; }
+window.brisa .zona-comentarios { background: alpha(#f9e2af, 0.05); border: none; }
+window.brisa .barra-busqueda { background: #1b1b24; border: none; }
+window.brisa treeview.view { background: #17171e; color: #dcd9e8; }
+window.brisa treeview.view:selected { background: alpha(#a78bfa, 0.24); color: #f2edff; }
+window.brisa .lateral-notas { background: #17171e; border: none; }
+window.brisa .notas { background: #15151c; }
+window.brisa scrollbar { background: transparent; border: none; }
+window.brisa scrollbar slider { background: alpha(#ffffff, 0.16); border: none; border-radius: 0; min-width: 6px; min-height: 6px; }
+window.brisa scrollbar slider:hover { background: alpha(#ffffff, 0.3); }
+window.brisa separator { background: alpha(#ffffff, 0.06); }
+popover.background { background: #1e1e27; border: 1px solid #30303c; border-radius: 0; box-shadow: 0 6px 20px alpha(black, 0.45); }
+popover.background button { border-radius: 0; }
+menu, .menu, .context-menu { background: #1e1e27; padding: 6px; border-radius: 0; border: 1px solid #30303c; }
+menuitem { padding: 6px 12px; border-radius: 0; color: #e7e5f0; }
+menuitem:hover { background: alpha(#a78bfa, 0.2); }
+tooltip.background { background: #2a2a36; border-radius: 0; border: none; }
+tooltip label { color: #ece9f5; }
+messagedialog.background, dialog.background { background: #1b1b23; }
+messagedialog button, dialog button, dialog entry, dialog combobox button { border-radius: 0; }
+messagedialog button.suggested-action, dialog button.suggested-action { background: #a78bfa; background-image: none; color: #19142b; border: none; }
+"""
+BOTONES_TEMA = []  # botones que en Brisa muestran un ícono en vez de su texto
+
+
+def iniciales(nombre):
+    partes = [p for p in re.split(r"[-_ .]+", nombre) if p]
+    return (partes[0][0] + partes[1][0]).upper() if len(partes) > 1 else nombre[:2].upper()
+
+
+def tematizar(boton, icono=None, glifo=None, solo_compacto=False):
+    """En Brisa el botón muestra solo un ícono (o un símbolo) y su texto pasa al tooltip; en Rústico, como siempre.
+    Si la barra no entra, también en Rústico pasa a ícono. solo_compacto: en Brisa conserva su texto (botón principal)."""
+    boton._solo_compacto = solo_compacto
+    imagen = boton.get_image() if hasattr(boton, "get_image") else None
+    icono_rustico = None
+    if isinstance(imagen, Gtk.Image) and imagen.get_storage_type() == Gtk.ImageType.ICON_NAME:
+        icono_rustico = imagen.get_icon_name()[0]
+    boton._tema = (boton.get_label() or "", icono_rustico, icono, glifo)
+    if not boton.get_tooltip_text():
+        boton.set_tooltip_text(boton.get_label())
+    BOTONES_TEMA.append(boton)
+    boton.connect("destroy", lambda b: b in BOTONES_TEMA and BOTONES_TEMA.remove(b))
+    vestir_boton(boton)
+    return boton
+
+
+def vestir_boton(b):
+    texto, icono_rustico, icono, glifo = b._tema
+    ctx = b.get_style_context()
+    if (TEMA["actual"] == "brisa" and not getattr(b, "_solo_compacto", False)) or getattr(b, "_compacto", False):
+        if hasattr(b, "set_image"):
+            b.set_image(None)
+        hijo = b.get_child()
+        if hijo:
+            b.remove(hijo)
+        nuevo = Gtk.Label(label=glifo) if glifo else Gtk.Image.new_from_icon_name(icono, Gtk.IconSize.BUTTON)
+        b.add(nuevo)
+        nuevo.show()
+        ctx.add_class("solo-icono")
+    else:
+        hijo = b.get_child()
+        if hijo and not isinstance(hijo, Gtk.Label):
+            b.remove(hijo)
+        b.set_label(texto)
+        if icono_rustico:
+            b.set_image(Gtk.Image.new_from_icon_name(icono_rustico, Gtk.IconSize.BUTTON))
+            b.set_always_show_image(True)
+        if b.get_child():
+            b.get_child().show_all()
+        ctx.remove_class("solo-icono")
+
+
+def fuente_monoespaciada():
+    try:
+        if Gio.SettingsSchemaSource.get_default().lookup("org.gnome.desktop.interface", True):
+            return Gio.Settings.new("org.gnome.desktop.interface").get_string("monospace-font-name")
+    except (GLib.Error, TypeError):
+        log.debug("no pude leer la fuente monoespaciada del escritorio", exc_info=True)
+    return "Monospace 11"
+
+
+def pintar(widget, css):
+    """Le da a un widget su propio estilo (por ejemplo, el color de su proyecto). css=None lo quita."""
+    ctx = widget.get_style_context()
+    anterior = getattr(widget, "_estilo_propio", None)
+    if anterior:
+        ctx.remove_provider(anterior)
+    widget._estilo_propio = None
+    if css:
+        estilo = Gtk.CssProvider()
+        estilo.load_from_data(tono_css(css).encode())
+        ctx.add_provider(estilo, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 1)
+        widget._estilo_propio = estilo

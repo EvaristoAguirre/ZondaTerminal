@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Arma el manual en PDF (src/orquesta/manual/manual.pdf) desde manual.md y sus capturas.
+"""Arma el manual en PDF (src/zonda/manual/manual.pdf) desde manual.md y sus capturas.
 
 Dibuja el Markdown con el mismo motor que las notas del Vault, en WebKitGTK, y lo imprime a PDF (A4, en claro).
 Corre en una pantalla invisible (Broadway): no se abre ninguna ventana. Si cambias manual.md o las capturas,
@@ -30,9 +30,9 @@ def imprimir(destino):
     sección; la segunda, con esos números en el índice (el índice va en la portada, así no corre las páginas).
     Después, si está Ghostscript, lo pule: letras sin repetir, números de página, índice que se puede tocar y
     marcadores para la barra lateral del visor."""
-    from orquesta.manual import html_manual, secciones
+    from zonda.manual import html_manual, secciones
 
-    with tempfile.TemporaryDirectory(prefix="orquesta-pdf-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="zonda-pdf-") as tmp:
         tmp = Path(tmp)
         planas = capturas_planas(tmp)
         titulos = secciones(html_manual())
@@ -90,7 +90,7 @@ def utf16(texto):
 def pulir(impreso, destino, titulos):
     """Lo pasa por Ghostscript: las letras quedan una sola vez (WebKit las repite en cada hoja), números de página al
     pie (menos en la portada), el índice lleva a cada sección y el visor muestra los marcadores. Sin gs, no hace nada."""
-    import orquesta
+    import zonda
 
     if not shutil.which("gs"):
         print("  (sin Ghostscript: el PDF queda sin números de página ni marcadores)", flush=True)
@@ -98,7 +98,7 @@ def pulir(impreso, destino, titulos):
     secciones, indice = ubicar(impreso, titulos)
     alto = 842
     marcas = [
-        f"[/Title {utf16(f'Manual de Orquesta {orquesta.__version__}')} /Author (Orquesta) "
+        f"[/Title {utf16(f'Manual de {zonda.NOMBRE} {zonda.__version__}')} /Author {utf16(zonda.NOMBRE)} "
         f"/Subject {utf16('Manual de uso')} /DOCINFO pdfmark",
         "[/PageMode /UseOutlines /DOCVIEW pdfmark",
     ]
@@ -143,7 +143,7 @@ def capturas_planas(carpeta):
     """Las capturas sobre blanco, sin transparencia: en papel no hace falta y así el PDF pesa menos."""
     import cairo
 
-    from orquesta.manual import CARPETA
+    from zonda.manual import CARPETA
 
     nombres = {}
     for png in sorted((CARPETA / "img").glob("*.png")):
@@ -168,7 +168,7 @@ def con_capturas(pagina, nombres):
 
 def a_pdf(pagina_html, base, destino):
     """Carga la página en un WebView y la imprime al archivo PDF (A4) con la impresora «a un archivo» de GTK."""
-    from orquesta.ui.gtk import Gdk, GLib, Gtk, WebKit2
+    from zonda.ui.gtk import Gdk, GLib, Gtk, WebKit2
 
     Gdk.Screen.get_default().set_resolution(96.0)  # Broadway no la informa y WebKit dibujaría diminuto
     web = WebKit2.WebView()
@@ -220,11 +220,11 @@ def a_pdf(pagina_html, base, destino):
 def main():
     if sys.argv[1:2] == ["--imprimir"]:
         return imprimir(Path(sys.argv[2]))
-    from orquesta.manual import HUELLA, PDF, huella
+    from zonda.manual import HUELLA, PDF, huella
 
     if not shutil.which("broadwayd"):
         sys.exit("Hace falta broadwayd (viene con GTK 3: paquete libgtk-3-bin).")
-    with tempfile.TemporaryDirectory(prefix="orquesta-pdf-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="zonda-pdf-") as tmp:
         nuevo = Path(tmp) / "manual.pdf"
         for n in range(70, 99):  # un número de pantalla libre
             broadway = subprocess.Popen(["broadwayd", f":{n}"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

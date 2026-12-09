@@ -1,5 +1,5 @@
 [project]
-name = "orquesta"
+name = "zonda-terminal"
 dynamic = ["version"]
 description = "Tus proyectos, cada uno con sus terminales y su agente de código (Claude Code, Codex o Gemini CLI), en una sola ventana."
 readme = "README.md"
@@ -11,7 +11,7 @@ dependencies = []
 dev = ["ruff", "pytest"]
 
 [project.scripts]
-orquesta = "orquesta.cli:main"
+zonda = "zonda.cli:main"
 
 [build-system]
 requires = ["setuptools>=68"]
@@ -21,10 +21,10 @@ build-backend = "setuptools.build_meta"
 where = ["src"]
 
 [tool.setuptools.dynamic]
-version = {attr = "orquesta.__version__"}   # la versión vive en un solo lugar
+version = {attr = "zonda.__version__"}   # la versión vive en un solo lugar
 
 [tool.setuptools.package-data]
-orquesta = ["manual/*.md", "manual/manual.pdf", "manual/huella", "manual/img/*.png"]
+zonda = ["manual/*.md", "manual/manual.pdf", "manual/huella", "manual/img/*.png", "icono/*.svg"]
 
 [tool.ruff]
 line-length = 130
@@ -42,13 +42,13 @@ ignore = [
 
 [tool.ruff.lint.per-file-ignores]
 # CSS, HTML y JS dentro de textos: partir sus líneas no aporta nada
-"src/orquesta/ui/tema.py" = ["E501"]
-"src/orquesta/notas/markdown.py" = ["E501"]
+"src/zonda/ui/tema.py" = ["E501"]
+"src/zonda/notas/markdown.py" = ["E501"]
 "tests/integracion/escenarios/notas.py" = ["E501"]
 "herramientas/manual/capturas.py" = ["E501"]     # los archivos de los repos de demo
 
 [tool.ruff.lint.isort]
-known-first-party = ["orquesta"]
+known-first-party = ["zonda"]
 
 [tool.pytest.ini_options]
 markers = ["gui: abre la app de verdad (necesita pantalla)"]

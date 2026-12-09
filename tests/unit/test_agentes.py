@@ -1,6 +1,6 @@
 import json
 
-from orquesta import agentes as a
+from zonda import agentes as a
 
 
 def test_que_agente_corre_cada_comando():

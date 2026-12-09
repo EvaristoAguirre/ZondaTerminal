@@ -1,7 +1,7 @@
 """Configuración común de las pruebas.
 
-Antes de importar nada de Orquesta, la carpeta de datos apunta a una temporal: ninguna prueba puede tocar tu
-~/.config/orquesta real.
+Antes de importar nada de Zonda, la carpeta de datos apunta a una temporal: ninguna prueba puede tocar tu
+~/.config/zonda real.
 """
 
 import os
@@ -12,8 +12,8 @@ from pathlib import Path
 
 import pytest
 
-os.environ["ORQUESTA_DIR"] = tempfile.mkdtemp(prefix="orquesta-pruebas-")
-os.environ["ORQUESTA_TAREAS"] = os.path.join(os.environ["ORQUESTA_DIR"], "tareas")
+os.environ["ZONDA_DIR"] = tempfile.mkdtemp(prefix="zonda-pruebas-")
+os.environ["ZONDA_TAREAS"] = os.path.join(os.environ["ZONDA_DIR"], "tareas")
 
 REPO = Path(__file__).resolve().parent.parent
 DATOS = REPO / "tests" / "datos"

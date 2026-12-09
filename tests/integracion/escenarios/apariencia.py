@@ -6,10 +6,10 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from apoyo import Escenario  # noqa: E402
 
-import orquesta  # noqa: E402
-from orquesta import colores, config  # noqa: E402
-from orquesta.manual import PDF  # noqa: E402
-from orquesta.ui.gtk import Gdk, Gtk  # noqa: E402
+import zonda  # noqa: E402
+from zonda import colores, config  # noqa: E402
+from zonda.manual import PDF  # noqa: E402
+from zonda.ui.gtk import Gdk, Gtk  # noqa: E402
 
 
 def hexa(rgba):
@@ -69,7 +69,7 @@ def pasos(e):
     e.seccion("Manual y «Acerca de»")
     menu = next(b for b in app.cabecera.get_children() if isinstance(b, Gtk.MenuButton)).get_popup()
     textos = [i.get_label() for i in menu.get_children() if isinstance(i, Gtk.MenuItem) and i.get_label()]
-    e.verificar("Manual de uso   (F1)" in textos and "Acerca de Orquesta" in textos, "están en el menú ☰", textos[-2:])
+    e.verificar("Manual de uso   (F1)" in textos and "Acerca de Zonda Terminal" in textos, "están en el menú ☰", textos[-2:])
     abiertos = []
     app.abrir_con_el_sistema = abiertos.append  # en la prueba no se abre tu visor de PDF: se anota qué abriría
     tecla = Gdk.Event.new(Gdk.EventType.KEY_PRESS)
@@ -80,7 +80,7 @@ def pasos(e):
     e.verificar(PDF.read_bytes()[:5] == b"%PDF-", "es un PDF de verdad")
     acerca = app.acerca_de()
     e.esperar(lambda: "buscando" not in acerca.texto(), "las versiones de los agentes")
-    e.verificar(f"Orquesta: {orquesta.__version__}" in acerca.texto(), "«Acerca de» dice la versión", orquesta.__version__)
+    e.verificar(f"Zonda Terminal: {zonda.__version__}" in acerca.texto(), "«Acerca de» dice la versión", zonda.__version__)
     acerca._respuesta(acerca.d, 2)
     e.verificar(abiertos == [PDF, PDF], "su botón «Manual de uso» también abre el PDF")
 

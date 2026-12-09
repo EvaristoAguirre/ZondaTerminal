@@ -81,11 +81,11 @@ def pasos(e):
     abrir("Lista.md", "Lista")
     n.poner_edicion(True)
     buf = n.texto.get_buffer()
-    buf.insert(buf.get_end_iter(), "\n- agregado desde Orquesta\n")
+    buf.insert(buf.get_end_iter(), "\n- agregado desde Zonda\n")
     fin = time.time() + 6
-    while time.time() < fin and "agregado desde Orquesta" not in leer("Lista.md"):
+    while time.time() < fin and "agregado desde Zonda" not in leer("Lista.md"):
         e.bombear(0.2)
-    e.verificar("agregado desde Orquesta" in leer("Lista.md"), "se guarda solo al rato de escribir")
+    e.verificar("agregado desde Zonda" in leer("Lista.md"), "se guarda solo al rato de escribir")
 
 
 sys.exit(Escenario().correr(pasos))
