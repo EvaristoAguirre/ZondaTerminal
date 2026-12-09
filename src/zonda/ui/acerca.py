@@ -1,6 +1,7 @@
-"""«Acerca de Zonda»: la versión, con qué está hecha, qué agentes encontró y dónde están tus datos.
+"""«Acerca de Zonda Terminal»: el nombre y la versión.
 
-«Copiar información» deja todo en el portapapeles: es lo que sirve pegar al reportar un problema.
+«Copiar información» deja en el portapapeles además con qué está hecha, qué agentes encontró y dónde están tus datos:
+es lo que sirve pegar al reportar un problema.
 """
 
 import platform
@@ -62,50 +63,36 @@ class VentanaAcerca:
             justify=Gtk.Justification.CENTER,
             wrap=True,
             margin_top=6,
-            margin_bottom=10,
+            margin_bottom=14,
         )
         for w in (icono, nombre, version, descripcion):
             caja.pack_start(w, False, False, 0)
 
-        self.grilla = Gtk.Grid(row_spacing=4, column_spacing=16, halign=Gtk.Align.CENTER, margin_bottom=6)
-        self.filas = []
-        for titulo, valor in componentes():
-            self._fila(titulo, valor)
-        self.agentes = {}
+        # Los detalles no se muestran (son de más para el día a día): «Copiar información» los copia, por si reportas
+        # un problema.
+        self.datos = dict(componentes())
         for clave, a in AGENTES.items():
-            self.agentes[clave] = self._fila(a["largo"], "buscando…" if ruta_agente(clave) else "no instalado")
-        self._fila("Tus datos", bonita(DIR))
-        self._fila("Registro", bonita(DIR / "zonda.log"))
-        caja.pack_start(Gtk.Separator(margin_bottom=6), False, False, 0)
-        caja.pack_start(self.grilla, False, False, 0)
+            self.datos[a["largo"]] = "buscando…" if ruta_agente(clave) else "no instalado"
+        self.datos["Tus datos"] = bonita(DIR)
+        self.datos["Registro"] = bonita(DIR / "zonda.log")
 
         copiar = d.add_button("Copiar información", 1)
-        copiar.set_tooltip_text("Copia todo esto: sirve pegarlo si reportas un problema")
+        copiar.set_tooltip_text("Copia la versión y la de lo que usa (Python, GTK, git, los agentes): para reportar un problema")
         d.add_button("Manual de uso", 2)
         d.add_button("Cerrar", Gtk.ResponseType.CLOSE)
         d.connect("response", self._respuesta)
         d.show_all()
         threading.Thread(target=self._versiones_agentes, daemon=True).start()
 
-    def _fila(self, titulo, valor):
-        i = len(self.filas)
-        izq = Gtk.Label(label=titulo, xalign=1)
-        izq.get_style_context().add_class("info-git")
-        der = Gtk.Label(label=valor, xalign=0, selectable=True)
-        self.grilla.attach(izq, 0, i, 1, 1)
-        self.grilla.attach(der, 1, i, 1, 1)
-        self.filas.append((titulo, der))
-        return der
-
     def _versiones_agentes(self):
-        for clave in AGENTES:
+        for clave, a in AGENTES.items():
             ruta = ruta_agente(clave)
             if ruta:
                 version = version_de([ruta, "--version"]) or "instalado (no dijo su versión)"
-                GLib.idle_add(self.agentes[clave].set_text, version)
+                GLib.idle_add(self.datos.__setitem__, a["largo"], version)
 
     def texto(self):
-        return "\n".join(f"{titulo}: {etiqueta.get_text()}" for titulo, etiqueta in self.filas)
+        return "\n".join(f"{titulo}: {valor}" for titulo, valor in self.datos.items())
 
     def _respuesta(self, d, respuesta):
         if respuesta == 1:
