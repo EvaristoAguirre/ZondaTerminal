@@ -1,0 +1,603 @@
+#!/usr/bin/env python3
+"""Saca las capturas del manual (src/orquesta/manual/img/) con una Orquesta de demo, aislada e invisible.
+
+- Corre en Broadway (GTK dibuja fuera de la pantalla): no aparece ninguna ventana ni te roba el foco.
+- Usa una carpeta personal de mentira, con proyectos, un vault y un Claude de demo: nada tuyo sale en las fotos,
+  y tu Orquesta, tus proyectos y tu configuración no se tocan. Las notificaciones del escritorio quedan apagadas.
+
+Uso (desde la raíz del repo):  .venv/bin/python herramientas/manual/capturas.py
+"""
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+AQUI = Path(__file__).resolve().parent
+REPO = AQUI.parent.parent
+DESTINO = REPO / "src" / "orquesta" / "manual" / "img"
+ANA = {
+    "GIT_AUTHOR_NAME": "Ana Prueba",
+    "GIT_AUTHOR_EMAIL": "ana@ejemplo.test",
+    "GIT_COMMITTER_NAME": "Ana Prueba",
+    "GIT_COMMITTER_EMAIL": "ana@ejemplo.test",
+}
+IDS = {
+    "web-claude": "a1a1a1a1a1a1",
+    "web-terminal": "a2a2a2a2a2a2",
+    "api-claude": "b1b1b1b1b1b1",
+    "api-terminal": "b2b2b2b2b2b2",
+    "landing-claude": "c1c1c1c1c1c1",
+    "movil-claude": "d1d1d1d1d1d1",
+}
+
+
+# ------------------------------------------------------------------ el mundo de demo
+class Repo:
+    def __init__(self, ruta, casa):
+        self.ruta, self.casa, self.dia = Path(ruta), casa, 0
+        self.ruta.mkdir(parents=True)
+        self.git("init", "-q", "-b", "main")
+
+    def git(self, *args):
+        entorno = dict(os.environ, HOME=str(self.casa), **ANA)
+        fecha = f"2026-11-{10 + self.dia:02d}T10:{self.dia:02d}:00"
+        entorno.update(GIT_AUTHOR_DATE=fecha, GIT_COMMITTER_DATE=fecha)
+        return subprocess.run(["git", *args], cwd=self.ruta, env=entorno, check=True, capture_output=True, text=True).stdout
+
+    def escribir(self, archivos):
+        for rel, texto in archivos.items():
+            p = self.ruta / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(texto)
+
+    def commit(self, mensaje, archivos):
+        self.escribir(archivos)
+        self.dia += 1
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", mensaje)
+
+
+CARRITO = """import { Producto } from "./Producto";
+
+export function Carrito({ items }: { items: Producto[] }) {
+  const subtotal = items.reduce((suma, p) => suma + p.precio * p.cantidad, 0);
+  const envio = subtotal > 50000 ? 0 : 2500;
+  return (
+    <section className="carrito">
+      {items.map((p) => <Producto key={p.id} {...p} />)}
+      <p>Subtotal: {subtotal}</p>
+      <p>Envío: {envio}</p>
+      <strong>Total: {subtotal + envio}</strong>
+    </section>
+  );
+}
+"""
+
+
+def armar_mundo(base):
+    casa = base / "ana"  # la usuaria de demo
+    (casa / ".config" / "gtk-3.0").mkdir(parents=True)
+    (casa / ".config" / "gtk-3.0" / "settings.ini").write_text(
+        "[Settings]\ngtk-theme-name=Yaru-blue-dark\ngtk-icon-theme-name=Yaru\n"
+        "gtk-font-name=Ubuntu Sans 11\ngtk-application-prefer-dark-theme=1\ngtk-xft-dpi=98304\n"
+    )
+    (casa / ".bashrc").write_text(
+        "PS1='\\[\\e[1;36m\\]\\W\\[\\e[0m\\] \\[\\e[2m\\]›\\[\\e[0m\\] '\nexport PAGER=cat GIT_PAGER=cat\n"
+    )
+    (casa / ".gitconfig").write_text("[user]\n\tname = Ana Prueba\n\temail = ana@ejemplo.test\n[init]\n\tdefaultBranch = main\n")
+    material = sorted(Path.home().glob(".vscode/extensions/pkief.material-icon-theme-*"))
+    if material:  # los íconos de Material, si los tienes (solo se leen)
+        (casa / ".vscode" / "extensions").mkdir(parents=True)
+        (casa / ".vscode" / "extensions" / material[-1].name).symlink_to(material[-1])
+    proyectos = casa / "proyectos"
+
+    web = Repo(proyectos / "tienda-web", casa)
+    web.commit(
+        "chore: proyecto inicial",
+        {
+            ".gitignore": "node_modules/\ndist/\n.env\n",
+            "package.json": '{\n  "name": "tienda-web",\n  "scripts": { "dev": "vite", "test": "vitest" }\n}\n',
+            "README.md": "# Tienda web\n\nLa tienda online: catálogo, carrito y pagos.\n",
+            "src/main.tsx": 'import { App } from "./App";\n',
+            "src/App.tsx": "export function App() {\n  return <main>Tienda</main>;\n}\n",
+            "public/index.html": "<!doctype html><title>Tienda</title>\n",
+        },
+    )
+    web.commit(
+        "feat(carrito): carrito con total y envío",
+        {
+            "src/components/Carrito.tsx": CARRITO,
+            "src/components/Producto.tsx": "export type Producto = { id: string; precio: number; cantidad: number };\n",
+        },
+    )
+    web.commit(
+        "feat(api): cliente con reintentos",
+        {"src/api/cliente.ts": "export async function pedir(url: string) {\n  return fetch(url);\n}\n"},
+    )
+    base_fix = web.git("rev-parse", "HEAD").strip()
+    web.commit("fix(carrito): envío gratis desde $50.000", {"src/components/Carrito.tsx": CARRITO.replace("2500", "3000")})
+    web.git("switch", "-q", "-c", "feature/login-google")
+    web.commit(
+        "feat(login): botón «Entrar con Google»",
+        {
+            "src/components/Login.tsx": "export function Login() {\n  return <button>Entrar con Google</button>;\n}\n",
+            "src/App.tsx": 'import { Login } from "./components/Login";\n\nexport function App() {\n  return <main><Login /></main>;\n}\n',
+        },
+    )
+    web.git("switch", "-q", "-c", "fix/precio-envio", base_fix)
+    web.commit("fix(carrito): envío fijo de $2.900", {"src/components/Carrito.tsx": CARRITO.replace("2500", "2900")})
+    web.git("switch", "-q", "main")
+    web.commit(
+        "docs: cómo correr la tienda",
+        {"README.md": "# Tienda web\n\nLa tienda online: catálogo, carrito y pagos.\n\n```bash\nnpm install\nnpm run dev\n```\n"},
+    )
+    web.escribir(
+        {
+            "src/api/cliente.ts": "export async function pedir(url: string) {\n  return fetch(url, { signal: AbortSignal.timeout(30000) });\n}\n"
+        }
+    )
+    web.git("stash", "push", "-q", "-m", "probar timeout de 30 s")
+    web.escribir(
+        {  # cambios sin commitear, para la vista Cambios
+            "src/components/Carrito.tsx": CARRITO.replace("2500", "3000")
+            .replace("  const envio", "  const descuento = cupon ? subtotal * 0.1 : 0;\n  const envio")
+            .replace("subtotal + envio", "subtotal - descuento + envio")
+            .replace("{ items }: { items: Producto[] }", "{ items, cupon }: { items: Producto[]; cupon?: string }"),
+            "src/components/Cupon.tsx": 'export function Cupon() {\n  return <input placeholder="Código de descuento" />;\n}\n',
+            "node_modules/react/index.js": "",
+            ".env": "API_URL=http://localhost:8000\n",
+        }
+    )
+    tareas = casa / "orquesta-tareas"
+    worktree = tareas / "tienda-web" / "login-google"
+    worktree.parent.mkdir(parents=True)
+    web.git("worktree", "add", "-q", str(worktree), "feature/login-google")
+
+    api = Repo(proyectos / "tienda-api", casa)
+    api.commit(
+        "chore: proyecto inicial",
+        {
+            ".gitignore": ".venv/\n__pycache__/\n.env\n",
+            "requirements.txt": "fastapi\nuvicorn\npytest\n",
+            "Dockerfile": "FROM python:3.12-slim\nCOPY . /app\nCMD uvicorn app.main:app\n",
+            "app/main.py": "from fastapi import FastAPI\n\napp = FastAPI()\n",
+            "app/routers/productos.py": "def listar():\n    return []\n",
+            "app/routers/pedidos.py": "def crear(pedido):\n    return pedido\n",
+            "tests/test_productos.py": "def test_listar():\n    assert True\n",
+        },
+    )
+    api.commit(
+        "feat(pedidos): estado del pedido",
+        {"app/routers/pedidos.py": "def crear(pedido):\n    pedido['estado'] = 'nuevo'\n    return pedido\n"},
+    )
+    for nombre in ("landing", "app-movil"):
+        r = Repo(proyectos / nombre, casa)
+        r.commit("chore: proyecto inicial", {"README.md": f"# {nombre}\n"})
+
+    shutil.copytree(REPO / "tests" / "datos" / "vault", casa / "notas")
+
+    cfg = casa / ".config" / "orquesta"
+    cfg.mkdir(parents=True)
+    (cfg / "proyectos.json").write_text(
+        json.dumps(
+            {
+                "proyectos": [
+                    {
+                        "nombre": "tienda-web",
+                        "ruta": str(web.ruta),
+                        "paneles": ["claude", ""],
+                        "color": "#986ee2",
+                        "tareas": [
+                            {
+                                "nombre": "login-google",
+                                "ruta": str(worktree),
+                                "paneles": ["claude", ""],
+                                "rama": "feature/login-google",
+                                "base": "main",
+                                "worktree": str(worktree),
+                            }
+                        ],
+                    },
+                    {"nombre": "tienda-api", "ruta": str(api.ruta), "paneles": ["claude", ""], "color": "#39c5cf"},
+                    {"nombre": "landing", "ruta": str(proyectos / "landing"), "paneles": ["claude"], "color": "#f0883e"},
+                    {"nombre": "app-movil", "ruta": str(proyectos / "app-movil"), "paneles": ["claude"], "color": "#e275ad"},
+                ]
+            },
+            indent=2,
+        )
+    )
+
+    def panel(clave, cmd, inicial=None, cwd=None):
+        datos = {"id": IDS[clave], "cmd": cmd}
+        if inicial:
+            datos["inicial"] = inicial
+        if cwd:
+            datos["cwd"] = cwd
+        return datos
+
+    lado = {"division": "h", "ratio": 0.56}
+    (cfg / "sesion.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "seleccionado": "tienda-web",
+                "ventana": {
+                    "tema": "brisa",
+                    "modo": "oscuro",
+                    "ancho": 1440,
+                    "alto": 860,
+                    "barra": 230,
+                    "explorador": {"visible": True, "pagina": "archivos", "ancho": 290},
+                    "notas": {"vault": str(casa / "notas")},
+                },
+                "proyectos": {
+                    "tienda-web": {
+                        "abierto": True,
+                        "vista": "terminales",
+                        "paneles": [panel("web-claude", "claude"), panel("web-terminal", "", "git log --oneline --graph -7")],
+                        "disposicion": {**lado, "a": {"panel": IDS["web-claude"]}, "b": {"panel": IDS["web-terminal"]}},
+                    },
+                    "tienda-api": {
+                        "abierto": True,
+                        "vista": "terminales",
+                        "paneles": [panel("api-claude", "claude"), panel("api-terminal", "", "ls")],
+                        "disposicion": {**lado, "a": {"panel": IDS["api-claude"]}, "b": {"panel": IDS["api-terminal"]}},
+                    },
+                    "landing": {"abierto": True, "vista": "terminales", "paneles": [panel("landing-claude", "claude")]},
+                    "app-movil": {"abierto": True, "vista": "terminales", "paneles": [panel("movil-claude", "claude")]},
+                },
+            },
+            indent=2,
+        )
+    )
+    return casa, cfg, tareas
+
+
+# ------------------------------------------------------------------ las escenas (corren dentro de Broadway)
+def escenas():
+    sys.path.insert(0, str(REPO / "src"))
+    import cairo
+
+    from orquesta import config
+
+    config.SCRIPT = REPO / "bin" / "orquesta"
+    import orquesta.ui.proyecto as modulo_proyecto
+
+    modulo_proyecto.avisar = lambda *a, **k: None  # sin notificaciones en tu escritorio
+    from orquesta import colores
+    from orquesta.app import Orquesta
+    from orquesta.ui.gtk import Gdk, GLib, Gtk
+
+    Gdk.Screen.get_default().set_resolution(96.0)  # Broadway no informa la resolución: sin esto WebKit dibuja diminuto
+    app = Orquesta()
+    respuestas, manejadores = [], []
+
+    def bombear(segundos=0.3):
+        fin = time.time() + segundos
+        while time.time() < fin:
+            while Gtk.events_pending():
+                Gtk.main_iteration()
+            time.sleep(0.01)
+
+    def esperar(condicion, que, tope=20):
+        fin = time.time() + tope
+        while time.time() < fin:
+            if condicion():
+                return True
+            bombear(0.05)
+        print(f"  (no pasó a tiempo: {que})", flush=True)
+        return False
+
+    def responder():
+        for w in Gtk.Window.list_toplevels():
+            if w.get_visible() and isinstance(w, Gtk.MessageDialog):
+                w.response(respuestas.pop(0) if respuestas else Gtk.ResponseType.OK)
+            elif (
+                w.get_visible()
+                and isinstance(w, Gtk.Dialog)
+                and manejadores
+                and (w.get_title() or "").startswith(manejadores[0][0])
+            ):
+                manejadores.pop(0)[1](w)
+        return True
+
+    def superficie(ventana):
+        a = ventana.get_allocation()
+        sup = cairo.ImageSurface(cairo.FORMAT_ARGB32, a.width, a.height)
+        ventana.draw(cairo.Context(sup))
+        return sup
+
+    def origen(ventana):
+        _, x, y = ventana.get_window().get_origin()
+        return x, y
+
+    def guardar(sup, nombre, recorte=None):
+        if recorte:
+            x, y, w, h = (int(v) for v in recorte)
+            parte = cairo.ImageSurface(cairo.FORMAT_ARGB32, w, h)
+            ctx = cairo.Context(parte)
+            ctx.set_source_surface(sup, -x, -y)
+            ctx.paint()
+            sup = parte
+        sup.write_to_png(str(DESTINO / nombre))
+        print(f"  ✔ {nombre}", flush=True)
+
+    def foto(nombre, recorte=None, con=()):
+        """La ventana principal; `con` son menús (ventanas aparte) que se pintan encima en su lugar."""
+        bombear(0.8)
+        sup = superficie(app.win)
+        wx, wy = origen(app.win)
+        for menu in con:
+            arriba = menu.get_toplevel()
+            mx, my = origen(arriba)
+            ctx = cairo.Context(sup)
+            ctx.set_source_surface(superficie(arriba), mx - wx, my - wy)
+            ctx.paint()
+        guardar(sup, nombre, recorte)
+
+    def foto_ventana(ventana, nombre):
+        bombear(0.8)
+        guardar(superficie(ventana), nombre)
+
+    def rect(widget, margen=0):
+        x, y = widget.translate_coordinates(app.win, 0, 0)
+        a = widget.get_allocation()
+        return x - margen, y - margen, a.width + 2 * margen, a.height + 2 * margen
+
+    def abrir_carpetas(ex, *nombres):
+        """Abre en el árbol del explorador esas carpetas, una dentro de la otra."""
+        padre = None
+        for nombre in nombres:
+            it = ex.modelo.iter_children(padre)
+            while it and ex.modelo[it][6] != nombre:
+                it = ex.modelo.iter_next(it)
+            if not it:
+                return
+            ex.arbol.expand_row(ex.modelo.get_path(it), False)
+            bombear(0.3)
+            padre = it
+
+    def evento(clave, nombre, **extra):
+        config.EVENTOS.mkdir(parents=True, exist_ok=True)
+        datos = {"agente": "claude", "evento": nombre, "session_id": None, "transcript": None, **extra}
+        (config.EVENTOS / f"{IDS[clave]}.json").write_text(json.dumps(datos))
+        bombear(1.4)
+
+    def proyecto(nombre):
+        return next(p for p in app.todos() if p.clave == nombre)
+
+    def pasos():
+        web = proyecto("tienda-web")
+        esperar(lambda: all(x.pid for x in web.paneles), "arrancan los paneles")
+        bombear(3)
+
+        print("— la ventana y los avisos", flush=True)
+        evento("api-claude", "UserPromptSubmit")
+        evento("api-claude", "Stop")
+        evento("landing-claude", "Notification", tipo="permission_prompt", mensaje="Claude quiere correr: npm install")
+        evento("movil-claude", "UserPromptSubmit")
+        evento("web-claude", "Stop")
+        abrir_carpetas(app.explorador, "src", "components")
+        foto("ventana.png")
+        x, y, w, h = rect(app.lista)
+        foto("avisos.png", (x, y, w, min(h, 520)))
+        landing = proyecto("landing")
+        app.lista.select_row(landing.fila)
+        bombear(1)
+        panel = landing.paneles[0]
+        x, y, w, _h = rect(panel.caja)
+        foto("aviso-panel.png", (x, y, min(w, 760), 250))
+        app.lista.select_row(web.fila)
+        bombear(1)
+
+        print("— dialogos", flush=True)
+
+        def agregar(d):
+            foto_ventana(d, "agregar-proyecto.png")
+            d.response(Gtk.ResponseType.CANCEL)
+
+        manejadores.append(("Agregar proyecto", agregar))
+        app.dialogo_agregar()
+
+        def tarea(d):
+            nombre = next(w for w in _todos(d) if isinstance(w, Gtk.Entry) and w.get_placeholder_text() == "login-con-google")
+            nombre.set_text("pago-con-qr")
+            vistas = [w for w in _todos(d) if isinstance(w, Gtk.TextView)]
+            vistas[0].get_buffer().set_text("Agrega el pago con QR en el checkout, con su prueba.")
+            foto_ventana(d, "nueva-tarea.png")
+            d.response(Gtk.ResponseType.CANCEL)
+
+        manejadores.append(("Nueva tarea", tarea))
+        app.dialogo_nueva_tarea(web)
+
+        print("— tareas", flush=True)
+        t = web.tareas[0]
+        app.lista.select_row(t.fila)
+        esperar(lambda: t.abierto and all(x.pid for x in t.paneles), "abre la tarea")
+        bombear(2.5)
+        foto("tarea.png")
+        app.lista.select_row(web.fila)
+        bombear(1)
+
+        print("— cambios", flush=True)
+        web.mostrar_vista("cambios")
+        esperar(lambda: web.revisor, "se abre Cambios")
+        rv = web.revisor
+        fila = next(f for f in rv.lista.get_children() if f.archivo["ruta"].endswith("Carrito.tsx"))
+        rv.lista.select_row(fila)
+        bombear(0.5)
+        web.comentarios.append(
+            {
+                "archivo": "src/components/Carrito.tsx",
+                "nuevos": [5],
+                "viejos": [],
+                "codigo": ["  const descuento = cupon ? subtotal * 0.1 : 0;"],
+                "texto": "El 10 % tendría que salir de la configuración, no estar fijo.",
+            }
+        )
+        rv.refrescar_comentarios()
+        rv.marcar_comentadas()
+        rv.mensaje.get_buffer().set_text("feat(carrito): cupones de descuento")
+        foto("cambios.png")
+
+        print("— conflicto", flush=True)
+        web.comentarios.clear()
+        rv.refrescar_comentarios()
+        rv.mensaje.get_buffer().set_text("")
+
+        def guardados():
+            return subprocess.run(["git", "stash", "list"], cwd=web.ruta, capture_output=True, text=True).stdout.count("\n")
+
+        antes = guardados()
+        subprocess.run(["git", "stash", "push", "-q", "-u", "-m", "para la foto"], cwd=web.ruta)
+        respuestas.extend([Gtk.ResponseType.OK, 1])
+        web.acciones.fusionar_rama("fix/precio-envio")
+        esperar(lambda: rv.aviso_conflicto.get_visible(), "aparece el aviso de conflicto")
+        fila = next((f for f in rv.lista.get_children() if f.archivo["ruta"].endswith("Carrito.tsx")), None)
+        if fila:
+            rv.lista.select_row(fila)
+        bombear(0.8)
+        foto("conflicto.png")
+        subprocess.run(["git", "merge", "--abort"], cwd=web.ruta)
+        if guardados() > antes:
+            subprocess.run(["git", "stash", "pop", "-q"], cwd=web.ruta)
+        rv.actualizar()
+        web.mostrar_vista("terminales")
+
+        print("— explorador", flush=True)
+        ex = app.explorador
+        ex.paginas.set_visible_child_name("archivos")
+        ex.actualizar()
+        bombear(1)
+        abrir_carpetas(ex, "src", "components")
+        foto("explorador-archivos.png", rect(ex.caja))
+        ex.paginas.set_visible_child_name("git")
+        ex.actualizar()
+        esperar(lambda: ex.commits_por_linea, "se dibuja el historial")
+        bombear(1)
+        x, y, w, h = rect(ex.caja)
+        foto("explorador-git.png", (x, y, w, min(h, 640)))
+
+        print("— un commit y «Explícame»", flush=True)
+        web.mostrar_commit("feature/login-google")
+        bombear(1)
+        foto("commit.png")
+        v = web.acciones.explicar(ref="feature/login-google")
+        esperar(lambda: v.salida, "responde el agente")
+        foto_ventana(v.d, "explicacion.png")
+        v.d.destroy()
+        web.mostrar_vista("terminales")
+
+        print("— el vault", flush=True)
+        n = app.notas
+        n.poner_modo("completo")
+        esperar(lambda: n.boveda and getattr(n.boveda, "i", None) and n.filas and not n.escaneando, "lee el vault")
+        antes = getattr(n, "cargas", 0)
+        n.abrir("proyectos/alfa/alfa.md")
+        esperar(lambda: getattr(n, "cargas", 0) > antes, "dibuja la nota")
+        bombear(1.5)
+        foto("vault.png")
+        app.explorador.poner_visible(False)
+        n.poner_modo("costado")
+        antes = getattr(n, "cargas", 0)
+        n.abrir("Inicio.md")
+        esperar(lambda: getattr(n, "cargas", 0) > antes, "dibuja la nota")
+        bombear(1.5)
+        foto("vault-costado.png")
+        n.poner_modo("oculto")
+        app.explorador.poner_visible(True)
+
+        print("— temas y modo", flush=True)
+        capturas = []
+        for tema, modo in (("brisa", "oscuro"), ("rustico", "oscuro"), ("brisa", "claro"), ("rustico", "claro")):
+            if colores.MODO["actual"] != modo:
+                app.alternar_modo()
+            app.aplicar_tema(tema)
+            bombear(1.5)
+            capturas.append(superficie(app.win))
+        if colores.MODO["actual"] != "oscuro":
+            app.alternar_modo()
+        app.aplicar_tema("brisa")
+        a = capturas[0]
+        ancho, alto, escala, borde = a.get_width(), a.get_height(), 0.5, 16
+        grilla = cairo.ImageSurface(cairo.FORMAT_ARGB32, int(ancho * escala * 2 + borde), int(alto * escala * 2 + borde))
+        ctx = cairo.Context(grilla)
+        for i, sup in enumerate(capturas):
+            ctx.save()
+            ctx.translate((i % 2) * (ancho * escala + borde), (i // 2) * (alto * escala + borde))
+            ctx.scale(escala, escala)
+            ctx.set_source_surface(sup, 0, 0)
+            ctx.paint()
+            ctx.restore()
+        guardar(grilla, "temas.png")
+
+        print("— acerca de", flush=True)
+        acerca = app.acerca_de()
+        esperar(lambda: "buscando" not in acerca.texto(), "las versiones de los agentes", 15)
+        foto_ventana(acerca.d, "acerca.png")
+        acerca.d.destroy()
+
+    def _todos(w):
+        out = [w]
+        if isinstance(w, Gtk.Container):
+            for h in w.get_children():
+                out += _todos(h)
+        return out
+
+    def empezar():
+        try:
+            pasos()
+        except Exception:
+            import traceback
+
+            traceback.print_exc()
+        finally:
+            app.salir()
+        return False
+
+    app.connect("activate", lambda *_: (GLib.timeout_add(150, responder), GLib.timeout_add(1500, empezar)))
+    app.run([sys.argv[0]])
+
+
+# ------------------------------------------------------------------ armar, lanzar Broadway y sacar las fotos
+def main():
+    if sys.argv[1:2] == ["--escenas"]:
+        return escenas()
+    if not shutil.which("broadwayd"):
+        sys.exit("Hace falta broadwayd (viene con GTK 3: paquete libgtk-3-bin).")
+    base = Path(tempfile.mkdtemp(prefix="orquesta-manual-"))
+    try:
+        casa, cfg, tareas = armar_mundo(base)
+        DESTINO.mkdir(parents=True, exist_ok=True)
+        pantalla = f":{40 + os.getpid() % 50}"
+        broadway = subprocess.Popen(["broadwayd", pantalla], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        time.sleep(1)
+        entorno = {k: v for k, v in os.environ.items() if k not in ("DISPLAY", "WAYLAND_DISPLAY")}
+        entorno.update(
+            GDK_BACKEND="broadway",
+            BROADWAY_DISPLAY=pantalla,
+            HOME=str(casa),
+            NO_AT_BRIDGE="1",
+            XDG_CONFIG_HOME=str(casa / ".config"),
+            XDG_CACHE_HOME=str(casa / ".cache"),
+            XDG_DATA_HOME=str(casa / ".local/share"),
+            ORQUESTA_DIR=str(cfg),
+            ORQUESTA_TAREAS=str(tareas),
+            PATH=f"{AQUI / 'agentes'}:/usr/local/bin:/usr/bin:/bin",
+        )
+        try:
+            subprocess.run([sys.executable, str(Path(__file__).resolve()), "--escenas"], env=entorno, timeout=600, check=False)
+        finally:
+            broadway.terminate()
+    finally:
+        shutil.rmtree(base, ignore_errors=True)
+    print(f"\nCapturas en {DESTINO.relative_to(REPO)}")
+
+
+if __name__ == "__main__":
+    main()
