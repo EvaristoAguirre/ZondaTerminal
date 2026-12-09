@@ -10,6 +10,7 @@ Zonda Terminal junta en una sola ventana tus proyectos, cada uno con sus termina
 - [Primeros pasos](#primeros-pasos)
 - [La ventana](#la-ventana)
 - [Paneles](#paneles)
+- [Comandos personalizados](#comandos-personalizados)
 - [Agentes](#agentes)
 - [Los avisos](#los-avisos)
 - [Tareas](#tareas)
@@ -70,8 +71,29 @@ Cada proyecto tiene sus paneles: terminales, agentes o comandos. Los divides al 
 - <kbd>Ctrl+Shift+F</kbd> (o la lupa del panel) busca en lo que mostró la terminal. <kbd>Enter</kbd> va al anterior y <kbd>Shift+Enter</kbd> al siguiente.
 - <kbd>Ctrl+Shift+W</kbd> cierra el panel. Si hay un agente trabajando, te pregunta antes.
 - El menú ⋮ de cada panel tiene todo esto, más **Agente al lado** y **Agente abajo**.
+- **Clic derecho** en la terminal: copiar, pegar, tus [comandos personalizados](#comandos-personalizados), buscar, dividir y cerrar.
 
 Copia y pega con <kbd>Ctrl+Shift+C</kbd> y <kbd>Ctrl+Shift+V</kbd>. Cambia el tamaño de la letra con <kbd>Ctrl +</kbd>, <kbd>Ctrl −</kbd> y <kbd>Ctrl 0</kbd>. Abre un enlace con <kbd>Ctrl+clic</kbd>.
+
+## Comandos personalizados
+
+Atajos a lo que escribes seguido: conectar la VPN, hacer un deploy, un `git pull`… Como los de Terminator. Con **clic derecho** en una terminal (o en el menú ⋮ del panel), **Comandos** muestra los tuyos; al elegir uno se escribe en esa terminal y se ejecuta, como si lo hubieras tecleado.
+
+Un nombre con «/» arma submenús: `deploy/pull` y `deploy/build` quedan juntos dentro de **deploy**.
+
+Se editan en ☰ → **Comandos personalizados…** (o **Comandos → Editar comandos…**):
+
+![Comandos personalizados](img/comandos.png)
+
+- **Nuevo…**, **Editar…** (o doble clic) y **Borrar**.
+- **Al principio**, **Subir**, **Bajar** y **Al final** cambian el orden del menú.
+- La casilla **Activo** lo saca del menú sin borrarlo.
+- Los cambios valen al pulsar **Aceptar**; **Cancelar** deja todo como estaba.
+
+> [!info] Si usabas Terminator
+> La primera vez se traen solos los comandos que tenías en Terminator (su plugin «Custom Commands»). Si después agregas más allá, **Traer de Terminator** suma los que te falten, sin repetir.
+
+En el panel de un agente, o en uno que corre un comando como `npm run dev`, el comando no se escribe ahí (le llegaría al agente o al programa): se abre una terminal abajo y corre en ella.
 
 ## Agentes
 
@@ -279,6 +301,7 @@ También están en ☰ → **Atajos de teclado**.
 | <kbd>Alt+flechas</kbd> | Pasar al panel de al lado |
 | <kbd>Ctrl+Shift+F</kbd> | Buscar en la terminal |
 | <kbd>Ctrl+Shift+C</kbd> / <kbd>V</kbd> | Copiar / pegar |
+| Clic derecho en la terminal | Copiar, pegar y tus comandos personalizados |
 | <kbd>Ctrl+Shift+L</kbd> | Mostrar / ocultar el explorador |
 | <kbd>Ctrl+Shift+M</kbd> | Vault |
 | <kbd>Ctrl+RePág</kbd> / <kbd>AvPág</kbd> | Proyecto anterior / siguiente |
@@ -295,6 +318,7 @@ Todo queda en tu PC, en `~/.config/zonda/`. ☰ → **Abrir carpeta de datos** t
 | Archivo | Qué es |
 |---|---|
 | `proyectos.json` | Tus proyectos y tareas. |
+| `comandos.json` | Tus comandos personalizados. |
 | `sesion.json` | Lo que tenías abierto: paneles, carpetas, conversaciones, tema. |
 | `scroll/` | Lo que había en pantalla en cada terminal. |
 | `eventos/` | Lo que reporta cada agente (trabajando, te espera, pide permiso). |
@@ -309,13 +333,13 @@ Desde una terminal, el comando `zt` maneja los mismos proyectos que la ventana.
 
 ## Acerca de y problemas
 
-☰ → **Acerca de Zonda Terminal** muestra la versión de Zonda y de lo que usa: Python, GTK, la terminal (VTE), WebKitGTK, git y los agentes que tienes instalados.
+☰ → **Acerca de Zonda Terminal** muestra la versión. **Copiar información** copia además la de lo que usa (Python, GTK, la terminal, WebKitGTK, git y los agentes que tienes instalados) y dónde están tus datos: es lo que sirve pegar si reportas un problema.
 
 ![Acerca de Zonda Terminal](img/acerca.png)
 
 **Si algo no anda:**
 
-1. Pulsa **Copiar información** en «Acerca de» para tener todas las versiones.
+1. Pulsa **Copiar información** en «Acerca de»: copia todas las versiones.
 2. Mira el final del **registro** (`~/.config/zonda/zonda.log`): ahí quedan los errores que no cortan la app.
 3. Si un agente no aparece, revisa que su comando (`claude`, `codex` o `gemini`) ande en una terminal.
 

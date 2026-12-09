@@ -24,6 +24,8 @@ cordillera.
 - **Explorador** de archivos con los colores de git y los íconos de Material Icon Theme (si lo tienes en VS Code).
 - **Vault** de Obsidian para leer y editar: Markdown como lo muestra Obsidian, Dataview (TABLE, LIST, TASK), enlaces,
   renombrar y mover arreglando los enlaces, buscar.
+- **Comandos personalizados**, como los de Terminator (y se traen los que tengas ahí): clic derecho en una
+  terminal y se escriben solos, agrupados en submenús.
 - **Temas** Rústico y Brisa, modo claro y oscuro.
 
 El [manual de uso](src/zonda/manual/manual.md), con capturas, se abre en PDF desde la app: ☰ → **Manual de uso**
@@ -63,6 +65,7 @@ En `~/.config/zonda/` (o `$ZONDA_DIR`):
 | Archivo | Qué es |
 |---|---|
 | `proyectos.json` | Tus proyectos y tareas (compartido con `zt`). |
+| `comandos.json` | Tus comandos personalizados. |
 | `sesion.json` | Lo que tenías abierto: paneles, carpetas, conversaciones, tema. |
 | `scroll/` | Lo que había en pantalla en cada terminal. |
 | `eventos/` | Lo que reporta cada agente (trabajando, te espera, pide permiso). |
