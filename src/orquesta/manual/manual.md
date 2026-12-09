@@ -5,7 +5,23 @@ Orquesta junta en una sola ventana tus proyectos, cada uno con sus terminales y 
 ![La ventana de Orquesta](img/ventana.png)
 *A la izquierda, tus proyectos; al medio, los archivos; a la derecha, el agente y una terminal.*
 
-**En este manual:** [Primeros pasos](#primeros-pasos) · [La ventana](#la-ventana) · [Paneles](#paneles) · [Agentes](#agentes) · [Los avisos](#los-avisos) · [Tareas](#tareas) · [Cambios y commit](#cambios-y-commit) · [El explorador](#el-explorador) · [Ramas, commits y guardados aparte](#ramas-commits-y-guardados-aparte) · [Conflictos](#conflictos) · [Vault](#vault) · [Apariencia](#apariencia) · [Atajos de teclado](#atajos-de-teclado) · [Dónde están tus datos](#dónde-están-tus-datos) · [Acerca de y problemas](#acerca-de-y-problemas)
+**En este manual**
+
+- [Primeros pasos](#primeros-pasos)
+- [La ventana](#la-ventana)
+- [Paneles](#paneles)
+- [Agentes](#agentes)
+- [Los avisos](#los-avisos)
+- [Tareas](#tareas)
+- [Cambios y commit](#cambios-y-commit)
+- [El explorador](#el-explorador)
+- [Ramas, commits y guardados aparte](#ramas-commits-y-guardados-aparte)
+- [Conflictos](#conflictos)
+- [Vault](#vault)
+- [Apariencia](#apariencia)
+- [Atajos de teclado](#atajos-de-teclado)
+- [Dónde están tus datos](#dónde-están-tus-datos)
+- [Acerca de y problemas](#acerca-de-y-problemas)
 
 ## Primeros pasos
 
@@ -243,7 +259,7 @@ Hay dos temas, **Brisa** y **Rústico**, cada uno en modo oscuro y claro. El tem
 ![Brisa y Rústico, en oscuro y en claro](img/temas.png)
 *Arriba, oscuro; abajo, claro. A la izquierda, Brisa; a la derecha, Rústico.*
 
-Las terminales, el diff, las notas y este manual siguen el modo que elijas.
+Las terminales, el diff y las notas siguen el modo que elijas.
 
 ## Atajos de teclado
 
@@ -302,5 +318,5 @@ Desde una terminal, el comando `orq` maneja los mismos proyectos que la ventana.
 
 | Problema | Qué hacer |
 |---|---|
-| Las notas o este manual se ven sin formato | Falta WebKitGTK: `sudo apt install gir1.2-webkit2-4.1`. |
+| Las notas se ven sin formato | Falta WebKitGTK: `sudo apt install gir1.2-webkit2-4.1`. |
 | Git pide usuario o contraseña | Haz un pull o un push una vez en una terminal: queda guardado para las próximas. |

@@ -414,8 +414,6 @@ class Orquesta(Gtk.Application):
         for p in self.todos():
             p.aplicar_tema()
         self.notas.aplicar_tema()
-        if getattr(self, "ventana_manual", None):
-            self.ventana_manual.mostrar()
         item = getattr(self, "items_tema", {}).get(TEMA["actual"])
         if item and not item.get_active():
             item.set_active(True)
@@ -975,14 +973,20 @@ class Orquesta(Gtk.Application):
         return True
 
     def abrir_manual(self):
-        """El manual de uso, en su ventana (si ya está abierta, la trae al frente)."""
-        from orquesta.ui.manual import VentanaManual
+        """El manual de uso, en PDF, con tu visor de PDF."""
+        from orquesta.manual import FUENTE, PDF
 
-        if getattr(self, "ventana_manual", None):
-            self.ventana_manual.win.present()
-        else:
-            self.ventana_manual = VentanaManual(self)
-        return self.ventana_manual
+        if not PDF.is_file():
+            return self.aviso("Falta el manual en PDF", f"Se arma con herramientas/manual/pdf.py. Mientras, está en:\n{FUENTE}")
+        self.abrir_con_el_sistema(PDF)
+
+    def abrir_con_el_sistema(self, ruta):
+        """Abre un archivo o carpeta con la aplicación que tengas elegida para eso (el visor de PDF, el de archivos…)."""
+        try:
+            Gtk.show_uri_on_window(self.win, Path(ruta).as_uri(), Gtk.get_current_event_time())
+        except GLib.Error as e:
+            log.warning("no pude abrir %s", ruta, exc_info=True)
+            self.aviso("No se pudo abrir", f"{ruta}\n\n{e.message}")
 
     def acerca_de(self):
         from orquesta.ui.acerca import VentanaAcerca
