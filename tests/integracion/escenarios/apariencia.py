@@ -1,4 +1,4 @@
-"""Temas Rústico y Brisa, modo claro / oscuro y el botón «Agregar proyecto»."""
+"""Temas Rústico y Brisa, modo claro / oscuro, el botón «Agregar proyecto», el manual y «Acerca de»."""
 
 import os
 import sys
@@ -6,8 +6,9 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from apoyo import Escenario  # noqa: E402
 
+import orquesta  # noqa: E402
 from orquesta import colores, config  # noqa: E402
-from orquesta.ui.gtk import Gtk  # noqa: E402
+from orquesta.ui.gtk import Gdk, Gtk  # noqa: E402
 
 
 def hexa(rgba):
@@ -63,6 +64,28 @@ def pasos(e):
     )
     e.verificar(hexa(panel.term.get_color_background_for_draw()) == "#15151c", "terminal oscura de nuevo")
     app.aplicar_tema("rustico")
+
+    e.seccion("Manual y «Acerca de»")
+    menu = next(b for b in app.cabecera.get_children() if isinstance(b, Gtk.MenuButton)).get_popup()
+    textos = [i.get_label() for i in menu.get_children() if isinstance(i, Gtk.MenuItem) and i.get_label()]
+    e.verificar("Manual de uso   (F1)" in textos and "Acerca de Orquesta" in textos, "están en el menú ☰", textos[-2:])
+    tecla = Gdk.Event.new(Gdk.EventType.KEY_PRESS)
+    tecla.keyval, tecla.state, tecla.window = Gdk.KEY_F1, 0, app.win.get_window()
+    app.win.emit("key-press-event", tecla)
+    e.bombear(0.3)
+    manual = getattr(app, "ventana_manual", None)
+    e.verificar(manual is not None and manual.win.get_visible(), "F1 abre el manual")
+    if manual and getattr(manual, "web", None):
+        e.esperar(lambda: not manual.web.is_loading(), "el manual termina de cargar")
+        e.verificar((manual.web.get_uri() or "").startswith("file://"), "carga desde su carpeta (así se ven las capturas)")
+    e.verificar(app.abrir_manual() is manual, "F1 otra vez no abre otra ventana: trae la misma")
+    manual.win.destroy()
+    e.bombear(0.2)
+    e.verificar(app.ventana_manual is None, "al cerrarlo se olvida")
+    acerca = app.acerca_de()
+    e.esperar(lambda: "buscando" not in acerca.texto(), "las versiones de los agentes")
+    e.verificar(f"Orquesta: {orquesta.__version__}" in acerca.texto(), "«Acerca de» dice la versión", orquesta.__version__)
+    acerca.d.destroy()
 
 
 sys.exit(Escenario().correr(pasos))
