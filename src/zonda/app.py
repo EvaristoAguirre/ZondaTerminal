@@ -269,6 +269,8 @@ class Zonda(Gtk.Application):
         auto = Gtk.CheckMenuItem(label=f"Abrir {NOMBRE} al iniciar sesión")
         auto.set_active(AUTOSTART.exists())
         auto.connect("toggled", lambda item: self._autoarranque(item.get_active()))
+        comandos = Gtk.MenuItem(label="Comandos personalizados…")
+        comandos.connect("activate", lambda *_: self.editar_comandos())
         atajos = Gtk.MenuItem(label="Atajos de teclado")
         atajos.connect("activate", lambda *_: self._mostrar_atajos())
         carpeta = Gtk.MenuItem(label="Abrir carpeta de datos")
@@ -317,6 +319,7 @@ class Zonda(Gtk.Application):
             alfabetico,
             Gtk.SeparatorMenuItem(),
             auto,
+            comandos,
             atajos,
             carpeta,
             Gtk.SeparatorMenuItem(),
@@ -988,6 +991,11 @@ class Zonda(Gtk.Application):
             log.warning("no pude abrir %s", ruta, exc_info=True)
             self.aviso("No se pudo abrir", f"{ruta}\n\n{e.message}")
 
+    def editar_comandos(self):
+        from zonda.ui.comandos import VentanaComandos
+
+        return VentanaComandos(self)
+
     def acerca_de(self):
         from zonda.ui.acerca import VentanaAcerca
 
@@ -1011,6 +1019,7 @@ class Zonda(Gtk.Application):
             "Ctrl+Shift+T   nueva terminal\n"
             "Ctrl+Shift+W   cerrar el panel\n"
             "Ctrl+Shift+C / V   copiar / pegar\n"
+            "Clic derecho en la terminal   copiar, pegar y tus comandos personalizados\n"
             "Ctrl+RePág / AvPág   anterior / siguiente\n"
             "Ctrl+Shift+RePág / AvPág   subir / bajar el proyecto en la lista\n"
             "Arrastrar un proyecto en la lista   cambiar su lugar\n"

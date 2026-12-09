@@ -86,6 +86,23 @@ def armar_mundo(base):
         "[Settings]\ngtk-theme-name=Yaru-blue-dark\ngtk-icon-theme-name=Yaru\n"
         "gtk-font-name=Ubuntu Sans 11\ngtk-application-prefer-dark-theme=1\ngtk-xft-dpi=98304\n"
     )
+    (casa / ".config" / "terminator").mkdir(parents=True)
+    demo = [
+        ("VPN", "nmcli connection up oficina"),
+        ("deploy/pull", "ssh tienda 'cd app && git pull'"),
+        ("deploy/build", "ssh tienda 'cd app && pnpm run build'"),
+        ("deploy/reiniciar", "ssh tienda 'pm2 restart tienda'"),
+        ("git/ramas borradas", "git fetch -p && git branch -vv | grep ': gone]'"),
+        ("node/instalar", "pnpm install"),
+        ("node/dev", "pnpm run dev"),
+    ]
+    (casa / ".config" / "terminator" / "config").write_text(
+        "[plugins]\n  [[CustomCommandsMenu]]\n"
+        + "".join(
+            f'    [[[{n}]]]\n      command = "{c}"\n      enabled = True\n      name = {n}\n      name_parse = True\n      position = {i}\n'
+            for i, (n, c) in enumerate(demo)
+        )
+    )
     (casa / ".bashrc").write_text(
         "PS1='\\[\\e[1;36m\\]\\W\\[\\e[0m\\] \\[\\e[2m\\]›\\[\\e[0m\\] '\nexport PAGER=cat GIT_PAGER=cat\n"
     )
@@ -541,6 +558,13 @@ def escenas():
         esperar(lambda: "buscando" not in acerca.texto(), "las versiones de los agentes", 15)
         foto_ventana(acerca.d, "acerca.png")
         acerca.d.destroy()
+
+        print("— comandos personalizados", flush=True)
+        v = app.editar_comandos()
+        v.vista.get_selection().select_path("1")
+        bombear(0.5)
+        foto_ventana(v.d, "comandos.png")
+        v.d.destroy()
 
     def _todos(w):
         out = [w]

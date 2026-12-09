@@ -24,6 +24,7 @@ from zonda.colores import colores_terminal
 from zonda.config import DIR, EVENTOS, GEMINI_SETTINGS, HOME, HOOKS, LINEAS_GUARDADAS, SCROLL, leer_json
 from zonda.sistema import SHELL, procesos_de_sesion
 from zonda.textos import URL, bonita, plural
+from zonda.ui.comandos import menu_comandos
 from zonda.ui.gtk import Gdk, Gio, GLib, Gtk, Pango, Vte
 from zonda.ui.tema import pintar
 
@@ -77,6 +78,9 @@ class Panel:
         cerrar.set_tooltip_text("Cerrar este panel (Ctrl+Shift+W)")
         cerrar.connect("clicked", lambda *_: self.proyecto.cerrar_panel(self))
         menu = Gtk.Menu()
+        self.item_comandos = Gtk.MenuItem(label="Comandos")  # su submenú se arma al abrir: tus comandos pueden cambiar
+        menu.append(self.item_comandos)
+        menu.append(Gtk.SeparatorMenuItem())
         for texto, fn in [
             ("Buscar…   (Ctrl+Shift+F)", lambda *_: self.abrir_busqueda()),
             (None, None),
@@ -95,12 +99,13 @@ class Panel:
         menu.show_all()
         self.items_agente = [i for i in menu.get_children() if (i.get_label() or "").startswith("Agente ")]
         self.nombrar_agente()
-        mas = Gtk.MenuButton(
+        mas = self.boton_mas = Gtk.MenuButton(
             popup=menu,
             relief=Gtk.ReliefStyle.NONE,
-            tooltip_text="Dividir, maximizar, cerrar",
+            tooltip_text="Tus comandos, dividir, maximizar, cerrar",
             image=Gtk.Image.new_from_icon_name("view-more-symbolic", Gtk.IconSize.MENU),
         )
+        mas.connect("toggled", lambda b: b.get_active() and self.item_comandos.set_submenu(menu_comandos(self)))
         self.lupa = Gtk.Button.new_from_icon_name("edit-find-symbolic", Gtk.IconSize.MENU)
         self.lupa.set_relief(Gtk.ReliefStyle.NONE)
         self.lupa.set_tooltip_text("Buscar en esta terminal (Ctrl+Shift+F)")
@@ -558,4 +563,35 @@ class Panel:
             if uri:
                 Gtk.show_uri_on_window(self.app.win, uri, ev.time)
                 return True
+        if ev.button == 3 and ev.type == Gdk.EventType.BUTTON_PRESS:
+            self.term.grab_focus()
+            self.menu_derecho = self.menu_contextual()
+            self.menu_derecho.attach_to_widget(term, None)
+            self.menu_derecho.popup_at_pointer(ev)
+            return True
         return False
+
+    def menu_contextual(self):
+        """El menú del clic derecho en la terminal: copiar y pegar, tus comandos, y dividir o cerrar el panel."""
+        menu = Gtk.Menu()
+        copiar = Gtk.MenuItem(label="Copiar   (Ctrl+Shift+C)")
+        copiar.set_sensitive(self.term.get_has_selection())
+        copiar.connect("activate", lambda *_: self.term.copy_clipboard_format(Vte.Format.TEXT))
+        pegar = Gtk.MenuItem(label="Pegar   (Ctrl+Shift+V)")
+        pegar.connect("activate", lambda *_: self.term.paste_clipboard())
+        comandos = Gtk.MenuItem(label="Comandos")
+        comandos.set_submenu(menu_comandos(self))
+        for item in (copiar, pegar, Gtk.SeparatorMenuItem(), comandos, Gtk.SeparatorMenuItem()):
+            menu.append(item)
+        for texto, fn in [
+            ("Buscar…   (Ctrl+Shift+F)", lambda *_: self.abrir_busqueda()),
+            ("Terminal al lado   (Ctrl+Shift+E)", lambda *_: self.proyecto.dividir(self, "h")),
+            ("Terminal abajo   (Ctrl+Shift+O)", lambda *_: self.proyecto.dividir(self, "v")),
+            ("Maximizar / restaurar   (Ctrl+Shift+X)", lambda *_: self.proyecto.alternar_zoom(self)),
+            ("Cerrar panel   (Ctrl+Shift+W)", lambda *_: self.proyecto.cerrar_panel(self)),
+        ]:
+            item = Gtk.MenuItem(label=texto)
+            item.connect("activate", fn)
+            menu.append(item)
+        menu.show_all()
+        return menu
