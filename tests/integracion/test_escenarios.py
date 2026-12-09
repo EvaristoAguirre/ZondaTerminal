@@ -72,6 +72,7 @@ def correr(escenario, tmp_path, *args):
         XDG_CACHE_HOME=str(tmp_path / "cache"),
         FAKE_OUT=str(tmp_path / "falso.log"),
         GEMINI_FAKE_HOME=str(tmp_path / "gemini"),
+        ZONDA_TERMINATOR=str(DATOS / "terminator.conf"),  # unos comandos de Terminator de ejemplo, nunca los tuyos
         PATH=f"{AQUI / 'falsos'}{os.pathsep}{os.environ['PATH']}",
     )
     with pantalla_invisible() if INVISIBLES else contextlib.nullcontext() as pantalla:
@@ -139,6 +140,13 @@ def test_apariencia(tmp_path):
         tema="rustico",
     )
     correr("apariencia.py", tmp_path)
+
+
+def test_comandos(tmp_path):
+    carpeta = tmp_path / "proyecto"
+    carpeta.mkdir()
+    configurar(tmp_path, [{"nombre": "uno", "ruta": str(carpeta), "paneles": [""]}])
+    correr("comandos.py", tmp_path)
 
 
 def test_explorador(tmp_path):
