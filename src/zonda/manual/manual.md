@@ -278,12 +278,26 @@ Con el botón de dos columnas, las notas quedan **al costado de las terminales**
 
 ## Apariencia
 
-Hay dos temas, **Brisa** y **Rústico**, cada uno en modo oscuro y claro. El tema se elige en ☰ → **Tema**; el botón ☀ de arriba pasa de oscuro a claro y vuelve.
+Hay seis temas, cada uno en modo oscuro y claro. El tema se elige en ☰ → **Tema**; el botón ☀ de arriba pasa de oscuro a claro y vuelve.
+
+Los dos modernos son **Brisa** y **Rústico**.
 
 ![Brisa y Rústico, en oscuro y en claro](img/temas.png)
 *Arriba, oscuro; abajo, claro. A la izquierda, Brisa; a la derecha, Rústico.*
 
-Las terminales, el diff y las notas siguen el modo que elijas.
+Y cuatro retro:
+
+- **Solaris**: el escritorio CDE de las estaciones Sun de los 90, gris azulado y con todo en relieve. Su terminal es crema, como la vieja dtterm. En oscuro es su variante nocturna.
+- **Fósforo**: el monitor verde de las terminales VT100. Todo es verde y en letra de máquina, hasta los íconos de los archivos y los colores de git.
+- **Ámbar**: lo mismo, con el naranja de los monitores ámbar.
+- **Turbo**: el azul de los programas de DOS, con letras amarillas, marcos dobles y botones verdes.
+
+En claro, Fósforo y Ámbar son papel de impresora, con tinta de su color, y Turbo toma el gris de sus cuadros de diálogo.
+
+![Los temas retro](img/temas-retro.png)
+*Arriba, Solaris y Fósforo; abajo, Ámbar y Turbo.*
+
+Las terminales, el diff y las notas siguen el tema y el modo que elijas.
 
 ## Atajos de teclado
 

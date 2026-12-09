@@ -357,6 +357,20 @@ def escenas():
             ctx.paint()
         guardar(sup, nombre, recorte)
 
+    def grilla(capturas, escala=0.5, borde=16):
+        """Cuatro capturas de la ventana en una grilla de 2 × 2, a la mitad de su tamaño."""
+        ancho, alto = capturas[0].get_width(), capturas[0].get_height()
+        sup = cairo.ImageSurface(cairo.FORMAT_ARGB32, int(ancho * escala * 2 + borde), int(alto * escala * 2 + borde))
+        ctx = cairo.Context(sup)
+        for i, captura in enumerate(capturas):
+            ctx.save()
+            ctx.translate((i % 2) * (ancho * escala + borde), (i // 2) * (alto * escala + borde))
+            ctx.scale(escala, escala)
+            ctx.set_source_surface(captura, 0, 0)
+            ctx.paint()
+            ctx.restore()
+        return sup
+
     def foto_ventana(ventana, nombre):
         bombear(0.8)
         guardar(superficie(ventana), nombre)
@@ -537,21 +551,18 @@ def escenas():
             app.aplicar_tema(tema)
             bombear(1.5)
             capturas.append(superficie(app.win))
+        guardar(grilla(capturas), "temas.png")
+        capturas = []
+        for tema, modo in (("solaris", "claro"), ("fosforo", "oscuro"), ("ambar", "oscuro"), ("turbo", "oscuro")):
+            if colores.MODO["actual"] != modo:
+                app.alternar_modo()
+            app.aplicar_tema(tema)
+            bombear(1.5)
+            capturas.append(superficie(app.win))
         if colores.MODO["actual"] != "oscuro":
             app.alternar_modo()
         app.aplicar_tema("brisa")
-        a = capturas[0]
-        ancho, alto, escala, borde = a.get_width(), a.get_height(), 0.5, 16
-        grilla = cairo.ImageSurface(cairo.FORMAT_ARGB32, int(ancho * escala * 2 + borde), int(alto * escala * 2 + borde))
-        ctx = cairo.Context(grilla)
-        for i, sup in enumerate(capturas):
-            ctx.save()
-            ctx.translate((i % 2) * (ancho * escala + borde), (i // 2) * (alto * escala + borde))
-            ctx.scale(escala, escala)
-            ctx.set_source_surface(sup, 0, 0)
-            ctx.paint()
-            ctx.restore()
-        guardar(grilla, "temas.png")
+        guardar(grilla(capturas), "temas-retro.png")
 
         print("— acerca de", flush=True)
         acerca = app.acerca_de()
