@@ -34,6 +34,7 @@ from zonda.ui.gtk import Gdk, Gio, GLib, Gtk, Vte
 from zonda.ui.iconos import precargar_iconos
 from zonda.ui.notas import Notas
 from zonda.ui.proyecto import Proyecto
+from zonda.ui.retro import css_retro
 from zonda.ui.tema import (
     BOTONES_TEMA,
     CSS,
@@ -282,6 +283,8 @@ class Zonda(Gtk.Application):
         grupo = None
         self.items_tema = {}
         for clave, datos in TEMAS.items():
+            if datos.get("retro") and not any(TEMAS[c].get("retro") for c in self.items_tema):
+                temas.append(Gtk.SeparatorMenuItem())  # los modernos arriba, los retro abajo
             item = Gtk.RadioMenuItem.new_with_label_from_widget(grupo, datos["nombre"])
             grupo = grupo or item
             item.set_active(clave == TEMA["actual"])
@@ -334,13 +337,6 @@ class Zonda(Gtk.Application):
         """Claro ↔ oscuro, al momento: estilos, terminales, diffs, grafo y notas."""
         MODO["actual"] = "claro" if MODO["actual"] == "oscuro" else "oscuro"
         self.aplicar_tema(TEMA["actual"])
-        # lo que arma sus colores al dibujarse se vuelve a dibujar
-        if self.explorador.visible:
-            self.explorador.actualizar()
-        for p in self.todos():
-            p.refrescar_fila()
-            if p.revisor and p.abierto:
-                p.revisor.actualizar()
 
     # --- agentes ---
     def poner_agente_defecto(self, clave):
@@ -390,17 +386,20 @@ class Zonda(Gtk.Application):
         """Cambia el aspecto de toda la app al momento (sin reiniciar): CSS, íconos, avatares y colores de las terminales."""
         TEMA["actual"] = nombre if nombre in TEMAS else "rustico"
         brisa = TEMA["actual"] == "brisa"
+        retro = bool(TEMAS[TEMA["actual"]].get("retro"))
         pantalla = Gdk.Screen.get_default()
         poner_variante_gtk(MODO["actual"] == "claro")
         self.estilo.load_from_data(tono_css(CSS))
-        if brisa and not getattr(self, "proveedor_tema", None):
+        # Brisa y los retro tienen su propio CSS, por encima del de la app; Rústico usa el de tu escritorio
+        propio = tono_css(CSS_BRISA) if brisa else css_retro(TEMA["actual"], MODO["actual"]) if retro else None
+        if propio and not getattr(self, "proveedor_tema", None):
             self.proveedor_tema = Gtk.CssProvider()
             Gtk.StyleContext.add_provider_for_screen(pantalla, self.proveedor_tema, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 1)
-        elif not brisa and getattr(self, "proveedor_tema", None):
+        elif not propio and getattr(self, "proveedor_tema", None):
             Gtk.StyleContext.remove_provider_for_screen(pantalla, self.proveedor_tema)
             self.proveedor_tema = None
-        if brisa:
-            self.proveedor_tema.load_from_data(tono_css(CSS_BRISA))
+        if propio:
+            self.proveedor_tema.load_from_data(propio)
         recolorear_etiquetas()
         claro = MODO["actual"] == "claro"
         self.boton_modo.set_image(
@@ -411,11 +410,18 @@ class Zonda(Gtk.Application):
         self.boton_modo.set_tooltip_text("Pasar a modo oscuro" if claro else "Pasar a modo claro")
         ctx = self.win.get_style_context()
         (ctx.add_class if brisa else ctx.remove_class)("brisa")
+        (ctx.add_class if retro else ctx.remove_class)("retro")
         self.lbl_boton_notas.set_visible(not brisa)
         for b in list(BOTONES_TEMA):
             vestir_boton(b)
         for p in self.todos():
             p.aplicar_tema()
+            # lo que arma sus colores al dibujarse se vuelve a dibujar (en Fósforo y Ámbar también cambian con el tema)
+            p.refrescar_fila()
+            if p.revisor and p.abierto:
+                p.revisor.actualizar()
+        if self.explorador.visible:
+            self.explorador.actualizar()
         self.notas.aplicar_tema()
         item = getattr(self, "items_tema", {}).get(TEMA["actual"])
         if item and not item.get_active():

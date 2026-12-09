@@ -503,7 +503,7 @@ class Proyecto:
             pintar(self.fila, f"* {{ border-left: 5px solid {c}; }}" if c else None)
             pintar(self.barra, f"* {{ border-top: 3px solid {c}; }}" if c else None)
             if c:
-                etiqueta.set_markup(f"<span foreground='{c}'>●</span>")
+                etiqueta.set_markup(f"<span foreground='{tono(c)}'>●</span>")
             else:
                 etiqueta.set_markup("<span alpha='35%'>○</span>")
         for p in self.paneles:

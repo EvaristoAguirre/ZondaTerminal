@@ -1,4 +1,4 @@
-"""Temas Rústico y Brisa, modo claro / oscuro, el botón «Agregar proyecto», el manual y «Acerca de»."""
+"""Temas (Rústico, Brisa y los retro), modo claro / oscuro, el botón «Agregar proyecto», el manual y «Acerca de»."""
 
 import os
 import sys
@@ -10,6 +10,7 @@ import zonda  # noqa: E402
 from zonda import colores, config  # noqa: E402
 from zonda.manual import PDF  # noqa: E402
 from zonda.ui.gtk import Gdk, Gtk  # noqa: E402
+from zonda.ui.retro import css_retro, variables  # noqa: E402
 
 
 def hexa(rgba):
@@ -36,6 +37,53 @@ def pasos(e):
     app.aplicar_tema("rustico")
     e.bombear(0.3)
     e.verificar(not app.win.get_style_context().has_class("brisa"), "Rústico la desmarca")
+
+    e.seccion("Temas retro")
+    menu = next(b for b in app.cabecera.get_children() if isinstance(b, Gtk.MenuButton)).get_popup()
+    submenu = next(i for i in menu.get_children() if i.get_label() == "Tema").get_submenu()
+    items = submenu.get_children()
+    e.verificar(
+        [i.get_label() for i in items if not isinstance(i, Gtk.SeparatorMenuItem)]
+        == ["Rústico", "Brisa", "Solaris", "Fósforo", "Ámbar", "Turbo"],
+        "están en ☰ → Tema",
+    )
+    e.verificar(isinstance(items[2], Gtk.SeparatorMenuItem), "separados de los modernos")
+
+    def fondo_ventana():
+        return hexa(app.win.get_style_context().get_property("background-color", Gtk.StateFlags.NORMAL))
+
+    errores = []
+    for clave in ("solaris", "fosforo", "ambar", "turbo"):
+        for modo in ("claro", "oscuro"):
+            prueba = Gtk.CssProvider()
+            prueba.connect("parsing-error", lambda _p, _s, error, c=clave: errores.append((c, error.message)))
+            prueba.load_from_data(css_retro(clave, modo))
+    e.verificar(not errores, "GTK entiende su CSS, en claro y en oscuro", errores)
+    for clave in ("solaris", "fosforo", "ambar", "turbo"):
+        items[[i.get_label() for i in items].index(colores.TEMAS[clave]["nombre"])].set_active(True)
+        e.bombear(0.3)
+        ctx = app.win.get_style_context()
+        e.verificar(
+            colores.TEMA["actual"] == clave and ctx.has_class("retro") and not ctx.has_class("brisa"),
+            f"{colores.TEMAS[clave]['nombre']} se elige desde el menú",
+        )
+        e.verificar(
+            hexa(panel.term.get_color_background_for_draw()) == colores.TEMAS[clave]["fondo"],
+            "con su terminal",
+            hexa(panel.term.get_color_background_for_draw()),
+        )
+        e.verificar(fondo_ventana() == variables(clave, "oscuro")["fondo"], "y su ventana", fondo_ventana())
+    app.alternar_modo()
+    e.bombear(0.3)
+    e.verificar(hexa(panel.term.get_color_background_for_draw()) == "#c0c0c0", "Turbo claro: los diálogos grises")
+    e.verificar(fondo_ventana() == "#aaaaaa", "y la ventana también", fondo_ventana())
+    app.alternar_modo()
+    app.aplicar_tema("rustico")
+    e.bombear(0.3)
+    e.verificar(
+        not app.win.get_style_context().has_class("retro") and getattr(app, "proveedor_tema", None) is None,
+        "Rústico vuelve al aspecto de tu escritorio",
+    )
 
     e.seccion("Modo claro / oscuro")
     tema_sistema = ajustes.get_property("gtk-theme-name")

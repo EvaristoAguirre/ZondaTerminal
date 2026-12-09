@@ -281,11 +281,11 @@ class Notas:
     def aplicar_tema(self):
         if self.boveda and getattr(self.boveda, "i", None) and getattr(self, "modo_iconos", MODO["actual"]) != MODO["actual"]:
             self._llenar_arbol()
-        fondo = color_notas()
-        pintar(self.texto, self.css_editor.replace("FONDO", fondo))
+        # pintar() ya pasa los colores por el modo: va el del tema tal cual (con el ya pasado, en claro se invertía)
+        pintar(self.texto, self.css_editor.replace("FONDO", TEMAS[TEMA["actual"]]["notas"]))
         if self.web:
             color = Gdk.RGBA()
-            color.parse(fondo)
+            color.parse(color_notas())
             self.web.set_background_color(color)
             if self.rel and not self.editando and self.disco:
                 self.render(frac=self.frac)

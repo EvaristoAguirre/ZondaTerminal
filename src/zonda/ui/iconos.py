@@ -5,7 +5,7 @@ import os
 import re
 import threading
 
-from zonda.colores import MODO
+from zonda.colores import MODO, RAMPAS, TEMA, rampa
 from zonda.config import HOME
 from zonda.notas.texto import EXT_IMAGEN
 from zonda.ui.gtk import Gdk, GdkPixbuf, GLib, Gtk
@@ -49,7 +49,7 @@ def material():
 
 def _cargar_material():
     if "datos" not in _MATERIAL:
-        _MATERIAL.update(datos=None, dir=None, iconos={})
+        _MATERIAL.update(datos=None, dir=None, iconos={}, entintados={})
         candidatos = []
         for base in (
             HOME / ".vscode/extensions",
@@ -105,7 +105,34 @@ def icono_material(nombre, carpeta=False, abierta=False):
             except GLib.Error:
                 imagen = None
         _MATERIAL["iconos"][ident] = imagen
-    return _MATERIAL["iconos"][ident]
+    imagen = _MATERIAL["iconos"][ident]
+    puntos = RAMPAS.get(TEMA["actual"], {}).get(MODO["actual"])
+    if imagen is None or not puntos:
+        return imagen
+    clave = (ident, TEMA["actual"], MODO["actual"])
+    if clave not in _MATERIAL["entintados"]:
+        _MATERIAL["entintados"][clave] = entintar(imagen, puntos, MODO["actual"] == "claro")
+    return _MATERIAL["entintados"][clave]
+
+
+def entintar(imagen, puntos, claro):
+    """El ícono en un monitor monocromo: cada pixel del color de la rampa según su brillo, con su transparencia.
+    En oscuro van de un tono medio a uno brillante; en claro (papel), de la tinta a un tono medio, para que se lean."""
+    if not imagen.get_has_alpha():
+        imagen = imagen.add_alpha(False, 0, 0, 0)
+    ancho, alto, fila, n = imagen.get_width(), imagen.get_height(), imagen.get_rowstride(), imagen.get_n_channels()
+    datos = bytearray(imagen.get_pixels())
+    for y in range(alto):
+        for x in range(ancho):
+            i = y * fila + x * n
+            if not datos[i + 3]:
+                continue
+            brillo = (0.2126 * datos[i] + 0.7152 * datos[i + 1] + 0.0722 * datos[i + 2]) / 255
+            nivel = 0.15 + 0.45 * (1 - brillo) if claro else 0.45 + 0.5 * brillo
+            gris = round(nivel**2.2 * 255)  # el gris con ese brillo percibido: la rampa lo lleva a su color
+            color = rampa(f"#{gris:02x}{gris:02x}{gris:02x}", puntos)
+            datos[i : i + 3] = bytes.fromhex(color[1:])
+    return GdkPixbuf.Pixbuf.new_from_bytes(GLib.Bytes.new(bytes(datos)), GdkPixbuf.Colorspace.RGB, True, 8, ancho, alto, fila)
 
 
 def escala_pantalla():
