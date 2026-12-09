@@ -42,9 +42,12 @@ kbd { font-family:monospace; font-size:.85em; padding:1px 5px; border:1px solid 
 .portada { break-after:page; }
 .junto { break-inside:avoid; }
 .portada h1 { font-size:2.6em; margin:12mm 0 0; border:none; }
+.portada > img:first-child { width:24mm; margin:2mm 0 0; }
+.portada p > img { max-height:95mm; }
+.portada > img:first-child + h1 { margin-top:3mm; }
 .portada .version { color:var(--tenue); font-size:1.1em; margin:2px 0 8mm; }
 .portada ul { list-style:none; padding-left:0; }
-.portada li { display:flex; align-items:baseline; margin:.15em 0; }
+.portada li { display:flex; align-items:baseline; margin:.1em 0; }
 .portada li .t { flex:1; overflow:hidden; white-space:nowrap; }
 .portada li .t::after { content:"PUNTOS"; color:var(--tenue); }
 .portada li .pag { padding-left:6px; }
@@ -54,6 +57,7 @@ kbd { font-family:monospace; font-size:.85em; padding:1px 5px; border:1px solid 
 def huella():
     """Un resumen de la versión, el Markdown y las capturas: si cambia, el PDF quedó viejo."""
     h = hashlib.sha256(zonda.__version__.encode() + b"\0" + FUENTE.read_bytes())
+    h.update(zonda.ICONO.read_bytes())
     for imagen in sorted((CARPETA / "img").glob("*.png")):
         h.update(imagen.name.encode() + b"\0" + imagen.read_bytes())
     return h.hexdigest()
@@ -136,6 +140,7 @@ def html_manual(hoy=None, paginas=None):
     boveda = Boveda(str(CARPETA))
     boveda.i = boveda.escanear()
     cuerpo = Markdown(boveda, FUENTE.name).documento(leer_texto(FUENTE))
+    cuerpo = cuerpo.replace('src="../icono/zonda.svg"', f'src="{zonda.ICONO.as_uri()}"')  # en GitHub, la ruta relativa
     hoy = hoy or date.today()
     version = f'<p class="version">Versión {zonda.__version__} · {MESES[hoy.month - 1]} de {hoy.year}</p>'
     cuerpo = cuerpo.replace("</h1>", "</h1>" + version, 1)
