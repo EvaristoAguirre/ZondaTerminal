@@ -1,0 +1,71 @@
+#!/usr/bin/env python3
+"""Claude de demo para las capturas del manual: una charla de ejemplo según el proyecto, y respuestas a -p."""
+import os
+import sys
+import time
+
+AZUL, GRIS, VERDE, NARANJA, NEGRITA, FIN = "\033[38;5;111m", "\033[2m", "\033[32m", "\033[38;5;214m", "\033[1m", "\033[0m"
+
+if "--version" in sys.argv:
+    print("2.1.0 (Claude Code de demo)")
+    sys.exit(0)
+
+if "-p" in sys.argv:
+    pedido = sys.stdin.read()
+    if "Explícame" in pedido:
+        print("""## Qué hace
+Agrega el **inicio de sesión con Google** a la tienda: un botón nuevo en la pantalla de login y el flujo para volver a la página donde estabas.
+
+## Cambios importantes
+- `src/components/Login.tsx`: el botón «Entrar con Google» y el manejo del error si la ventana se cierra.
+- `src/api/cliente.ts`: guarda el token y lo manda en cada pedido.
+- `src/App.tsx`: la ruta `/login/callback`.
+
+## Para revisar
+- Si el token vence, hoy el usuario queda en un error: convendría volver al login.
+- No hay pruebas para `/login/callback`.""")
+    else:
+        print("feat(login): valida el email y la contraseña antes de enviar")
+    sys.exit(0)
+
+proyecto = os.path.basename(os.getcwd())
+charlas = {
+    "landing": [
+        f"{GRIS}Claude (demo) · landing{FIN}", "",
+        f"{NEGRITA}> Actualiza las dependencias{FIN}", "",
+        f"{AZUL}●{FIN} Reviso package.json",
+        f"{AZUL}●{FIN} Hay 3 paquetes con versión nueva", "",
+        f"{NARANJA}¿Puedo correr este comando?{FIN}",
+        f"  {NEGRITA}npm install{FIN}",
+        "  1. Sí", "  2. Sí, y no volver a preguntar", "  3. No",
+    ],
+    "app-movil": [
+        f"{GRIS}Claude (demo) · app-movil{FIN}", "",
+        f"{NEGRITA}> Arma la pantalla de pedidos{FIN}", "",
+        f"{AZUL}●{FIN} Leo src/screens/",
+        f"{AZUL}●{FIN} Escribo Pedidos.tsx…",
+    ],
+    "tienda-api": [
+        f"{GRIS}Claude (demo) · tienda-api{FIN}", "",
+        f"{NEGRITA}> Agrega el estado del pedido{FIN}", "",
+        f"{AZUL}●{FIN} Edito app/routers/pedidos.py",
+        f"{AZUL}●{FIN} Corro las pruebas: {VERDE}9 pasan{FIN}", "",
+        "Listo: cada pedido nuevo arranca",
+        "con estado «nuevo».",
+    ],
+}
+lineas = charlas.get(proyecto, [
+    f"{GRIS}Claude (demo) · {proyecto}{FIN}", "",
+    f"{NEGRITA}> Agrega validación al login{FIN}", "",
+    f"{AZUL}●{FIN} Leo {NEGRITA}src/components/Login.tsx{FIN}",
+    f"{AZUL}●{FIN} Valido el email y la contraseña",
+    f"{AZUL}●{FIN} Corro las pruebas: {VERDE}14 pasan{FIN}", "",
+    "Listo: el formulario avisa si el email",
+    "no es válido o si la contraseña tiene",
+    "menos de 8 caracteres.",
+])
+for linea in lineas + ["", f"{GRIS}>{FIN} "]:
+    print(linea, flush=True)
+    time.sleep(0.02)
+for _ in sys.stdin:
+    pass

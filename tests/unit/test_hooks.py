@@ -57,6 +57,6 @@ def test_el_hook_no_carga_gtk():
 
 
 def test_un_error_no_corta_al_agente_y_queda_registrado(tmp_path):
-    r, ev = hook(tmp_path, entrada='{"hook_event_name": "Stop"')        # JSON cortado
+    r, ev = hook(tmp_path, entrada='{"hook_event_name": "Stop"')  # JSON cortado
     assert r.returncode == 0 and ev is None
     assert "JSONDecodeError" in (tmp_path / "orquesta.log").read_text()

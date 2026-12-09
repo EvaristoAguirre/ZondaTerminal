@@ -306,7 +306,23 @@ class Orquesta(Gtk.Application):
                 for c, i in self.items_agente.items()
             ],
         )
-        for item in (tema, agente, Gtk.SeparatorMenuItem(), alfabetico, Gtk.SeparatorMenuItem(), auto, atajos, carpeta):
+        manual = Gtk.MenuItem(label="Manual de uso   (F1)")
+        manual.connect("activate", lambda *_: self.abrir_manual())
+        acerca = Gtk.MenuItem(label="Acerca de Orquesta")
+        acerca.connect("activate", lambda *_: self.acerca_de())
+        for item in (
+            tema,
+            agente,
+            Gtk.SeparatorMenuItem(),
+            alfabetico,
+            Gtk.SeparatorMenuItem(),
+            auto,
+            atajos,
+            carpeta,
+            Gtk.SeparatorMenuItem(),
+            manual,
+            acerca,
+        ):
             menu.append(item)
         menu.show_all()
         return Gtk.MenuButton(popup=menu, image=Gtk.Image.new_from_icon_name("open-menu-symbolic", Gtk.IconSize.BUTTON))
@@ -398,6 +414,8 @@ class Orquesta(Gtk.Application):
         for p in self.todos():
             p.aplicar_tema()
         self.notas.aplicar_tema()
+        if getattr(self, "ventana_manual", None):
+            self.ventana_manual.mostrar()
         item = getattr(self, "items_tema", {}).get(TEMA["actual"])
         if item and not item.get_active():
             item.set_active(True)
@@ -882,6 +900,9 @@ class Orquesta(Gtk.Application):
         if mods == ctrl | shift and k == Gdk.KEY_m:
             self.notas.alternar()
             return True
+        if not mods and k == Gdk.KEY_F1:
+            self.abrir_manual()
+            return True
         if self.notas.tiene_foco() and self.notas.atajo(mods, k):
             return True
         if mods == ctrl | shift:
@@ -953,6 +974,21 @@ class Orquesta(Gtk.Application):
         self.sesion_cambiada()
         return True
 
+    def abrir_manual(self):
+        """El manual de uso, en su ventana (si ya está abierta, la trae al frente)."""
+        from orquesta.ui.manual import VentanaManual
+
+        if getattr(self, "ventana_manual", None):
+            self.ventana_manual.win.present()
+        else:
+            self.ventana_manual = VentanaManual(self)
+        return self.ventana_manual
+
+    def acerca_de(self):
+        from orquesta.ui.acerca import VentanaAcerca
+
+        return VentanaAcerca(self)
+
     def _mostrar_atajos(self):
         texto = (
             "Ctrl+Shift+N   agregar proyecto\n"
@@ -976,7 +1012,8 @@ class Orquesta(Gtk.Application):
             "Arrastrar un proyecto en la lista   cambiar su lugar\n"
             "Alt+1 … Alt+9   ir al elemento N de la lista\n"
             "Ctrl + / − / 0   tamaño de letra\n"
-            "Ctrl+clic   abrir un enlace"
+            "Ctrl+clic   abrir un enlace\n"
+            "F1   manual de uso"
         )
         self.aviso("Atajos de teclado", texto, mono=True)
 

@@ -23,6 +23,9 @@ Es una app de escritorio para Linux (GTK 3), hecha en Python.
   renombrar y mover arreglando los enlaces, buscar.
 - **Temas** Rústico y Brisa, modo claro y oscuro.
 
+El [manual de uso](src/orquesta/manual/manual.md), con capturas, está también dentro de la app: ☰ → **Manual de uso**
+(o <kbd>F1</kbd>). **Acerca de Orquesta**, en el mismo menú, muestra la versión.
+
 ## Requisitos
 
 - Linux con Python 3.11 o más nuevo y git.
@@ -80,6 +83,8 @@ src/orquesta/
   ui/                 la interfaz GTK: tema, íconos, panel, proyecto, revisor (Cambios),
                       explorador, notas (Vault), detalle de commit, acciones de git
   app.py              la ventana principal, la sesión y los atajos
+  manual/             el manual de uso (Markdown) y sus capturas
+herramientas/manual/  genera las capturas del manual con datos de demo
 tests/
   unit/               la lógica, sin pantalla (medio segundo)
   integracion/        escenarios que abren la app de verdad y la manejan
@@ -100,12 +105,25 @@ bin/orquesta                                       # corre la app desde el repo
 Pruebas:
 
 ```bash
-.venv/bin/pytest                    # todas (los escenarios de interfaz necesitan una pantalla)
-.venv/bin/pytest -m "not gui"       # solo las rápidas, sin pantalla
+.venv/bin/pytest                    # todas
+.venv/bin/pytest -m "not gui"       # solo las rápidas, sin abrir la app
 ```
 
 Las pruebas nunca tocan tu configuración ni tus proyectos: usan una carpeta de datos temporal, repos y un vault de
-ejemplo, y agentes falsos (`tests/integracion/falsos/`). Cada escenario deja su informe en `tests/salida/`.
+ejemplo, y agentes y avisos falsos (`tests/integracion/falsos/`). Cada escenario deja su informe en `tests/salida/`.
+Los escenarios de interfaz abren la app de verdad, pero en una pantalla invisible (`broadwayd`, del paquete
+`libgtk-3-bin`): puedes seguir trabajando mientras corren. Para verlos en tu pantalla:
+`ORQUESTA_PRUEBAS_VISIBLES=1 .venv/bin/pytest`.
+
+Capturas del manual:
+
+```bash
+.venv/bin/python herramientas/manual/capturas.py
+```
+
+Arma en una carpeta temporal una usuaria de demo con sus proyectos, repos, tareas y notas, abre Orquesta en una
+pantalla invisible, la maneja y guarda las capturas en `src/orquesta/manual/img/`. No usa ni muestra nada tuyo, y no
+molesta a la Orquesta que tengas abierta. Vuelve a correrlo cuando cambie la interfaz.
 
 Estilo:
 
