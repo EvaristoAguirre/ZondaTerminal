@@ -75,7 +75,7 @@ En `~/.config/zonda/` (o `$ZONDA_DIR`):
 | `proyectos.json` | Tus proyectos y tareas (compartido con `zt`). |
 | `comandos.json` | Tus comandos personalizados. |
 | `sesion.json` | Lo que tenías abierto: paneles, carpetas, conversaciones, tema. |
-| `scroll/` | Lo que había en pantalla en cada terminal. |
+| `scroll/` | Lo que había en pantalla en cada terminal (se puede apagar en ☰ → **Opciones**). |
 | `eventos/` | Lo que reporta cada agente (trabajando, te espera, pide permiso). |
 | `zonda.log` | Errores que no cortan la app pero conviene poder ver. |
 

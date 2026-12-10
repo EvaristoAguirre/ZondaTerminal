@@ -26,6 +26,9 @@ gtk-update-icon-cache -q -t "$ICONOS" 2>/dev/null || true
 APPS="$HOME/.local/share/applications"
 mkdir -p "$APPS"
 rm -f "$APPS/orquesta.desktop" "$APPS/ar.orquesta.App.desktop"   # los accesos de Orquesta, el nombre anterior
+# Exec va entre comillas (si no, se rompe con una carpeta personal con espacios). Dentro de las comillas, la
+# especificación de los .desktop pide \\\\ para una barra y \\ delante de " ` $.
+EXEC_ZONDA="\"$(printf '%s' "$HOME/.local/bin/zonda" | sed -e 's/\\/\\\\\\\\/g' -e 's/["`$]/\\\\&/g')\""
 cat > "$APPS/$ID.desktop" <<DESKTOP
 [Desktop Entry]
 Type=Application
@@ -33,7 +36,7 @@ Name=Zonda Terminal
 GenericName=Terminales y agentes de código
 Comment=Tus proyectos con sus terminales y su agente (Claude Code, Codex o Gemini), siempre como los dejaste
 Keywords=terminal;claude;codex;gemini;agente;git;orquesta;
-Exec=$HOME/.local/bin/zonda
+Exec=$EXEC_ZONDA
 Icon=$ID
 Terminal=false
 Categories=Development;TerminalEmulator;

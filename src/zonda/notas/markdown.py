@@ -3,9 +3,10 @@
 import os
 import re
 from pathlib import Path
-from urllib.parse import unquote, urlencode
+from urllib.parse import unquote, urlencode, urlsplit
 
 from zonda.archivos import leer_texto
+from zonda.config import OPCIONES
 from zonda.enlaces import es_codigo, limpiar
 from zonda.notas.texto import (
     ATRIBUTOS,
@@ -463,6 +464,13 @@ class Markdown:
 
     def _imagen(self, url, alt):
         alt, _, ancho = alt.partition("|")
+        if es_remota(url) and not OPCIONES["imagenes_remotas"]:
+            # No se carga (avisaría al autor de la nota que la abriste): queda un enlace para verla si quieres
+            texto = alt.strip() or urlsplit(limpiar(url)).netloc
+            return (
+                f'<a class="imagen-remota" href="{_attr(self._href(url))}" title="Imagen de internet: no se carga '
+                f'(☰ → Opciones)">🖼 {_esc(texto)}</a>'
+            )
         tam = f' width="{ancho.strip()}"' if ancho.strip().isdigit() else ""
         return f'<img src="{_attr(self._src(url))}" alt="{_attr(alt)}"{tam}>'
 
@@ -479,6 +487,8 @@ class Markdown:
 
     def _src(self, url):
         url = limpiar(url)
+        if es_remota(url) and not OPCIONES["imagenes_remotas"]:
+            return ""
         if re.match(r"^(https?:|data:image/)", url, re.I):
             return url
         if re.match(r"^[a-z][a-z0-9+.-]*:", url, re.I) and not url.lower().startswith("file:"):
@@ -507,15 +517,19 @@ class Markdown:
         return "orq:nota?" + urlencode({"r": nota, "a": ancla}) if nota else url
 
 
-def politica_nota(nonce):
+def es_remota(url):
+    return re.match(r"^https?:", limpiar(url), re.I) is not None
+
+
+def politica_nota(nonce, remotas=True):
     """La política de seguridad (CSP) de la página de una nota. Corren solo nuestros scripts (los que llevan el
     nonce de esta página) y las bibliotecas locales (Prism, Mermaid); nada se conecta a ningún lado, y un
-    javascript: que se haya colado no corre. Las imágenes pueden ser locales o de la web, como en Obsidian."""
+    javascript: que se haya colado no corre. Las imágenes son locales, y de la web si remotas (como en Obsidian)."""
     return (
         "default-src 'none'; "
         f"script-src 'nonce-{nonce}' file:; "
         "style-src 'unsafe-inline' file:; "
-        "img-src file: data: https: http:; "
+        f"img-src file: data:{' https: http:' if remotas else ''}; "
         "font-src file: data:; "
         "connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"
     )

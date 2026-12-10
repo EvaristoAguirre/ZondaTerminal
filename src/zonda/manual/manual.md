@@ -22,6 +22,7 @@ Zonda Terminal junta en una sola ventana tus proyectos, cada uno con sus termina
 - [Conflictos](#conflictos)
 - [Vault](#vault)
 - [Apariencia](#apariencia)
+- [Opciones](#opciones)
 - [Atajos de teclado](#atajos-de-teclado)
 - [Dónde están tus datos](#dónde-están-tus-datos)
 - [Actualizaciones](#actualizaciones)
@@ -150,7 +151,7 @@ Pulsa **+ Nueva tarea** (o <kbd>Ctrl+Shift+B</kbd>):
 | **Nombre** | El nombre de la tarea y de su rama. |
 | **Desde la rama** | De qué rama sale (normalmente `main`). |
 | **Qué hará el agente** | Opcional. Se lo pasa como primer pedido, así arranca solo. |
-| **Preparar con** | Opcional. Un comando que corre en la carpeta nueva antes de empezar, por ejemplo `pnpm install`. |
+| **Preparar con** | Opcional. Un comando que corre en la carpeta nueva antes de empezar, por ejemplo `pnpm install`. Ojo: instalar corre los scripts del proyecto; en un repo que no conoces, revísalo antes. |
 | **Copiar .env** | Lleva tus archivos `.env` a la carpeta de la tarea (git no los tiene). |
 
 Si la rama ya existe, la tarea la retoma.
@@ -300,6 +301,14 @@ En claro, Fósforo y Ámbar son papel de impresora, con tinta de su color, y Tur
 
 Las terminales, el diff y las notas siguen el tema y el modo que elijas.
 
+## Opciones
+
+En ☰ → **Opciones**:
+
+- **Guardar lo que muestra cada terminal.** Al volver a abrir, cada terminal muestra lo último que tenía. Se guarda solo para ti (nadie más en la PC puede leerlo), pero si por la pantalla pasó una clave o un token, queda guardado. Si prefieres que no, apágala: también se borra lo que ya estaba guardado.
+- **Al abrir, volver a correr los comandos de los paneles.** Los paneles de comando (como `npm run dev`) vuelven a correr solos al abrir Zonda o un proyecto. Si la apagas, muestran el comando y esperan a que pulses Enter: así nada corre sin que lo veas, por ejemplo después de un `git pull` o al iniciar sesión.
+- **Cargar las imágenes de internet en las notas.** Como en Obsidian. Si la apagas, en lugar de cada imagen queda un enlace para verla: así el autor de una nota no se entera de que la abriste.
+
 ## Atajos de teclado
 
 También están en ☰ → **Atajos de teclado**.
@@ -330,14 +339,14 @@ También están en ☰ → **Atajos de teclado**.
 
 ## Dónde están tus datos
 
-Todo queda en tu PC, en `~/.config/zonda/`. ☰ → **Abrir carpeta de datos** te lleva ahí.
+Todo queda en tu PC, en `~/.config/zonda/`, una carpeta que solo tú puedes abrir. ☰ → **Abrir carpeta de datos** te lleva ahí.
 
 | Archivo | Qué es |
 |---|---|
 | `proyectos.json` | Tus proyectos y tareas. |
 | `comandos.json` | Tus comandos personalizados. |
 | `sesion.json` | Lo que tenías abierto: paneles, carpetas, conversaciones, tema. |
-| `scroll/` | Lo que había en pantalla en cada terminal. |
+| `scroll/` | Lo que había en pantalla en cada terminal (si no lo apagaste en ☰ → **Opciones**). |
 | `eventos/` | Lo que reporta cada agente (trabajando, te espera, pide permiso). |
 | `zonda.log` | El registro de errores. |
 
