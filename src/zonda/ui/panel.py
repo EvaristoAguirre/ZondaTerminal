@@ -1,6 +1,7 @@
 """Un panel: una terminal (o un agente) dentro de un proyecto."""
 
 import json
+import math
 import os
 import re
 import shlex
@@ -20,7 +21,7 @@ from zonda.agentes import (
     notify_codex_original,
     tipo_de,
 )
-from zonda.colores import colores_terminal
+from zonda.colores import colores_terminal, tono
 from zonda.config import (
     DIR,
     EVENTOS,
@@ -33,6 +34,7 @@ from zonda.config import (
     carpeta_privada,
     leer_json,
 )
+from zonda.contexto import archivo_codex, descripcion, desde_codex, final_de, valido
 from zonda.hooks import evento_valido
 from zonda.sistema import SHELL, procesos_de_sesion
 from zonda.textos import URL, bonita, plural
@@ -72,6 +74,9 @@ class Panel:
         self.inicio = 0.0
         archivo = EVENTOS / f"{self.id}.json"
         self.mtime_evento = archivo.stat().st_mtime if archivo.exists() else 0
+        self.contexto = None  # cuánto contexto usa el agente (contexto.py): el anillo junto a la lupa
+        self._mtime_contexto = None
+        self._codex = (None, None, 0.0)  # (conversación, su archivo, cuándo se buscó)
         self._crear_widgets()
 
     # --- widgets ---
@@ -130,7 +135,14 @@ class Panel:
         cabecera.pack_start(zona_titulo, True, True, 0)
         cabecera.pack_end(cerrar, False, False, 0)
         cabecera.pack_end(mas, False, False, 0)
+        # El contexto que usa el agente: un anillo que se va llenando, como en Claude desktop. El detalle, al pasar
+        # el mouse. Solo en los paneles de agente, y cuando el agente lo informa (Claude Code, Codex).
+        self.anillo = Gtk.DrawingArea(valign=Gtk.Align.CENTER)
+        self.anillo.set_size_request(16, 16)
+        self.anillo.set_no_show_all(True)
+        self.anillo.connect("draw", self._dibujar_anillo)
         cabecera.pack_end(self.lupa, False, False, 0)
+        cabecera.pack_end(self.anillo, False, False, 2)
         cabecera.pack_end(self.estado_lbl, False, False, 0)
         self.pintar_cabecera(self.proyecto.color_efectivo())
 
@@ -485,6 +497,64 @@ class Panel:
         self.poner_estado(nuevo, info.get("mensaje"))
         self.actualizar_cabecera()
         return True
+
+    def leer_contexto(self):
+        """Lee cuánto contexto usa el agente, si cambió (lo llama el reloj de cada segundo)."""
+        if self.tipo != "agente":
+            return
+        if self.agente == "claude":
+            ruta = EVENTOS / f"{self.id}.contexto.json"  # lo escribe la barra de estado (zonda --hook estado)
+        elif self.agente == "codex":
+            sid, ruta, cuando = self._codex
+            if sid != self.sesion_agente or (ruta is None and time.time() - cuando > 10):
+                ruta = archivo_codex(self.sesion_agente)  # buscarlo cuesta: a lo sumo cada 10 s si no está
+                self._codex = (self.sesion_agente, ruta, time.time())
+        else:
+            return
+        try:
+            mtime = ruta.stat().st_mtime if ruta else None
+        except OSError:
+            mtime = None
+        if mtime == self._mtime_contexto:
+            return
+        self._mtime_contexto = mtime
+        info = None
+        if mtime is not None:
+            try:
+                info = leer_json(ruta, None) if self.agente == "claude" else desde_codex(final_de(ruta))
+            except OSError:
+                info = None
+        self.poner_contexto(info if valido(info) else None)
+
+    def poner_contexto(self, info):
+        self.contexto = info
+        if info:
+            self.anillo.set_tooltip_text(descripcion(info))
+            self.anillo.show()
+            self.anillo.queue_draw()
+        else:
+            self.anillo.hide()
+
+    def _dibujar_anillo(self, area, cr):
+        if not self.contexto:
+            return False
+        a = area.get_allocation()
+        cx, cy, r = a.width / 2, a.height / 2, min(a.width, a.height) / 2 - 2
+        texto = area.get_style_context().get_color(area.get_state_flags())  # el color del texto de la cabecera
+        parte = self.contexto["porcentaje"] / 100
+        cr.set_line_width(2.4)
+        cr.set_source_rgba(texto.red, texto.green, texto.blue, 0.28)
+        cr.arc(cx, cy, r, 0, 2 * math.pi)
+        cr.stroke()
+        color = texto
+        if parte >= 0.7:  # casi lleno: amarillo, y rojo al final
+            color = Gdk.RGBA()
+            color.parse(tono("#e5534b" if parte >= 0.9 else "#e3b341"))
+        cr.set_source_rgba(color.red, color.green, color.blue, 1)
+        cr.set_line_cap(1)  # redondeado
+        cr.arc(cx, cy, r, -math.pi / 2, -math.pi / 2 + 2 * math.pi * max(parte, 0.02))
+        cr.stroke()
+        return False
 
     def poner_estado(self, nuevo, mensaje=None):
         if nuevo == self.estado:

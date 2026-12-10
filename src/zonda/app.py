@@ -1311,6 +1311,7 @@ class Zonda(Gtk.Application):
             for panel in p.paneles:
                 if panel.tipo == "agente":
                     cambio |= panel.leer_evento()
+                    panel.leer_contexto()
                     # Codex y Gemini no avisan al salir: si ya no corre, deja de figurar como trabajando o esperando
                     if (
                         self.segundos % 5 == 0
