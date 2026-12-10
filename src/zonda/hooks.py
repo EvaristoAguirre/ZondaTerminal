@@ -68,3 +68,14 @@ def modo_hook():
     finally:
         if agente == "gemini":
             print("{}")  # Gemini lee la salida de sus hooks como JSON
+
+
+def evento_valido(info):
+    """El evento que dejó un hook, solo si tiene la forma esperada: un objeto con textos (o nada) en cada campo.
+    Si no, None. Los archivos de eventos los escribe un hook, pero cualquier programa tuyo podría dejar uno roto."""
+    if not isinstance(info, dict):
+        return None
+    for clave in ("agente", "evento", "session_id", "transcript", "mensaje", "tipo"):
+        if info.get(clave) is not None and not isinstance(info[clave], str):
+            return None
+    return info

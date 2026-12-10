@@ -4,6 +4,7 @@ import json
 import logging
 import os
 import re
+import secrets
 import threading
 import time
 from pathlib import Path
@@ -14,7 +15,7 @@ from zonda.archivos import escribir_texto, leer_texto
 from zonda.colores import MODO, TEMA, TEMAS, color_notas, tono, tono_css
 from zonda.config import leer_json
 from zonda.notas.boveda import Boveda, Indice
-from zonda.notas.markdown import CSS_NOTA, JS_NOTA, Markdown
+from zonda.notas.markdown import CSS_NOTA, JS_NOTA, Markdown, politica_nota
 from zonda.notas.obsidian import CACHE, bibliotecas_obsidian, vaults_obsidian
 from zonda.notas.texto import (
     EXT_IMAGEN,
@@ -345,8 +346,12 @@ class Notas:
         self.ucm.register_script_message_handler("orq")
         self.web = WebKit2.WebView.new_with_user_content_manager(self.ucm)
         ajustes = self.web.get_settings()
-        ajustes.set_enable_javascript(True)  # solo corre lo nuestro: el HTML de las notas se limpia antes
-        ajustes.set_allow_file_access_from_file_urls(True)
+        # Solo corre lo nuestro: el HTML de las notas se limpia antes y la página lleva una política (CSP) que no deja
+        # correr otros scripts ni conectarse a nada. Las imágenes y bibliotecas locales cargan igual sin acceso a
+        # archivos desde JavaScript: así un script colado tampoco podría leer tus archivos.
+        ajustes.set_enable_javascript(True)
+        ajustes.set_allow_file_access_from_file_urls(False)
+        ajustes.set_allow_universal_access_from_file_urls(False)
         ajustes.set_enable_developer_extras(False)
         ajustes.set_enable_write_console_messages_to_stdout(False)
         fondo = Gdk.RGBA()
@@ -676,14 +681,15 @@ class Notas:
     def _ruta(self):
         return self.boveda.ruta(self.rel)
 
-    def abrir(self, rel, ancla="", historial=True, resaltar=None):
+    def abrir(self, rel, ancla="", historial=True, resaltar=None, desde_enlace=False):
         if not self.boveda or not rel:
             return
         ext = os.path.splitext(rel)[1].lower()
         if ext != ".md" and ext not in EXT_IMAGEN:
             if ext == ".canvas":
                 return self.abrir_en_obsidian(rel)
-            return self.abrir_externo(Path(self.boveda.ruta(rel)).as_uri())
+            uri = Path(self.boveda.ruta(rel)).as_uri()
+            return self.app.abrir_enlace(uri) if desde_enlace else self.abrir_externo(uri)
         if rel == self.rel and not ancla and not resaltar and self.disco:
             return
         if not self.guardar_nota():
@@ -788,10 +794,11 @@ class Notas:
                 for r in entrantes
             )
             pie = f'<section class="entrantes"><h4>Enlazan a esta nota ({len(entrantes)})</h4>{enlaces}</section>'
+        nonce = secrets.token_urlsafe(16)
         scripts = ""
         if md and md.usa_codigo and "prism.min.js" in self.libs:
             scripts += (
-                "<script>window.Prism={manual:true};</script>"
+                f'<script nonce="{nonce}">window.Prism={{manual:true}};</script>'
                 f'<script src="{_attr(self.libs["prism.min.js"].as_uri())}"></script>'
             )
         if md and md.usa_mermaid and "mermaid.min.js" in self.libs:
@@ -799,9 +806,11 @@ class Notas:
         datos = f' data-ancla="{_attr(_slug(ancla) if ancla else "")}" data-frac="{round(frac, 5) if frac else ""}"'
         estilo = tono_css(CSS_NOTA.replace("MONO", mono).replace("--fondo:#1b1b22", "--fondo:" + TEMAS[TEMA["actual"]]["notas"]))
         return (
-            f'<!doctype html><html data-modo="{MODO["actual"]}"><head><meta charset="utf-8"><style>{estilo}</style></head>'
+            f'<!doctype html><html data-modo="{MODO["actual"]}"><head><meta charset="utf-8">'
+            f'<meta http-equiv="Content-Security-Policy" content="{politica_nota(nonce)}">'
+            f"<style>{estilo}</style></head>"
             f'<body{datos}><article><h1 class="titulo-nota">{_esc(titulo)}</h1>{cuerpo}</article>{pie}'
-            f"{scripts}<script>{JS_NOTA}</script></body></html>"
+            f'{scripts}<script nonce="{nonce}">{JS_NOTA}</script></body></html>'
         )
 
     def _sin_webkit(self):
@@ -842,7 +851,10 @@ class Notas:
             tipo == WebKit2.PolicyDecisionType.NAVIGATION_ACTION
             and accion.get_navigation_type() != WebKit2.NavigationType.LINK_CLICKED
         ):
-            return False  # la carga de la propia nota
+            if self.uri_doc and uri.split("#")[0] == self.uri_doc:
+                return False  # la carga de la propia nota (o ir a uno de sus títulos)
+            decision.ignore()  # nada más navega solo: ni redirecciones ni scripts
+            return True
         if self.uri_doc and "#" in uri and uri.split("#")[0] == self.uri_doc:
             return False  # un enlace a un título de la misma nota
         decision.ignore()
@@ -853,12 +865,12 @@ class Notas:
         if uri.startswith("orq:"):
             accion, _, consulta = uri[4:].partition("?")
             q = {k: v[0] for k, v in parse_qs(consulta, keep_blank_values=True).items()}
-            if accion == "nota" and q.get("r"):
-                self.abrir(q["r"], q.get("a", ""))
+            if accion == "nota" and self._rel_del_vault(q.get("r")):
+                self.abrir(self._rel_del_vault(q["r"]), q.get("a", ""), desde_enlace=True)
             elif accion == "crear" and q.get("n"):
                 self.crear_desde_enlace(q["n"], q.get("desde"))
-            elif accion == "tarea" and q.get("r"):
-                self.marcar_tarea(q["r"], int(q.get("l", -1)))
+            elif accion == "tarea" and self._rel_del_vault(q.get("r")):
+                self.marcar_tarea(self._rel_del_vault(q["r"]), int(q.get("l", -1)))
             elif accion == "tag" and q.get("t"):
                 self.enfocar_busqueda()
                 self.buscar.set_text("#" + q["t"])
@@ -875,11 +887,19 @@ class Notas:
             elif rel and os.path.splitext(rel)[1].lower() in EXT_IMAGEN:
                 self.abrir(rel)
             else:
-                self.abrir_externo(uri)
+                self.app.abrir_enlace(uri)
         else:
-            self.abrir_externo(uri)
+            self.app.abrir_enlace(uri)
+
+    def _rel_del_vault(self, rel):
+        """La ruta de un enlace orq: si queda dentro del vault; None si se sale (por ejemplo, con ../)."""
+        if not self.boveda or not rel or os.path.isabs(rel):
+            return None
+        return self.boveda.rel_de(self.boveda.ruta(rel))
 
     def abrir_externo(self, uri):
+        """Abrir algo que pediste tú (una carpeta, el vault en Obsidian). Lo que viene de una nota va por
+        App.abrir_enlace, que pregunta antes de abrir algo que podría ejecutar un programa."""
         try:
             Gtk.show_uri_on_window(self.app.win, uri, Gdk.CURRENT_TIME)
         except GLib.Error as e:

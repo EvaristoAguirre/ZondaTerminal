@@ -11,7 +11,7 @@ from pathlib import Path
 
 import gi
 
-from zonda import ICONO, ID_APP, NOMBRE
+from zonda import ICONO, ID_APP, NOMBRE, enlaces
 from zonda.agentes import AGENTE, AGENTES, escribir_hooks, escribir_hooks_gemini, nombre_agente, ruta_agente
 from zonda.colores import MODO, TEMA, TEMAS, tono_css
 from zonda.config import (
@@ -22,6 +22,7 @@ from zonda.config import (
     PROYECTOS,
     SESION,
     TAREAS,
+    carpeta_privada,
     escribir_json,
     leer_json,
     sugerir_preparacion,
@@ -104,7 +105,7 @@ class Zonda(Gtk.Application):
         if self.win:
             self.win.present()
             return
-        DIR.mkdir(parents=True, exist_ok=True)
+        carpeta_privada(DIR)
         escribir_hooks()
         escribir_hooks_gemini()
         precargar_iconos()
@@ -745,7 +746,7 @@ class Zonda(Gtk.Application):
         ruta.mkdir(parents=True, exist_ok=True)
         if copiar_env:
             for archivo in Path(padre.ruta).glob(".env*"):
-                if archivo.is_file() and not (ruta / archivo.name).exists():
+                if archivo.is_file() and not archivo.is_symlink() and not (ruta / archivo.name).exists():
                     shutil.copy2(archivo, ruta / archivo.name)
         t = Proyecto(
             self,
@@ -1151,6 +1152,29 @@ class Zonda(Gtk.Application):
         d.run()
         d.destroy()
 
+    def abrir_enlace(self, uri, tiempo=None):
+        """Abre un enlace que viene de afuera (una nota, la terminal). Las páginas web, los correos y los archivos que
+        solo se miran se abren directo; lo demás puede ejecutar un programa, así que primero se pregunta; y el código
+        en una URL (javascript:…) no se abre. Devuelve si se abrió."""
+        que = enlaces.que_hacer(uri)
+        if que == "nada":
+            log.warning("enlace con código, no se abre: %.80s", uri)
+            return False
+        if que == "preguntar" and not self.confirmar(
+            "¿Abrir este enlace?",
+            f"{enlaces.limpiar(uri)}\n\nNo es una página web: se abre con el programa que tenga asignado tu sistema, "
+            "y eso puede ejecutar algo. Ábrelo solo si sabes qué es.",
+            "Abrir",
+            destructivo=False,
+        ):
+            return False
+        try:
+            Gtk.show_uri_on_window(self.win, enlaces.limpiar(uri), tiempo or Gtk.get_current_event_time())
+        except GLib.Error as e:
+            self.aviso("No se pudo abrir", f"{uri}\n\n{e.message}")
+            return False
+        return True
+
     def confirmar(self, titulo, detalle, accion, destructivo=True):
         d = Gtk.MessageDialog(
             transient_for=self.win, modal=True, message_type=Gtk.MessageType.QUESTION, buttons=Gtk.ButtonsType.NONE, text=titulo
@@ -1218,6 +1242,13 @@ class Zonda(Gtk.Application):
         if self.saliendo:
             return False
         self.segundos += 1
+        try:
+            self._revisar_estados()
+        except Exception:  # si algo falla, que no se detenga: de este reloj dependen los estados y git
+            log.exception("error al revisar los estados")
+        return True
+
+    def _revisar_estados(self):
         for p in self.todos():
             cambio = False
             for panel in p.paneles:
@@ -1250,7 +1281,6 @@ class Zonda(Gtk.Application):
             self._fetch_automatico()
         self.notas.tic(self.segundos)
         self._sincronizar_proyectos()
-        return True
 
     def salir(self):
         if self.saliendo:

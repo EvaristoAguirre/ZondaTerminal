@@ -162,13 +162,14 @@ class VistaCommit:
     def cargar(self, ref):
         raiz = self.p.raiz_repo()
         # Un tag anotado (o una rama) se resuelve a su commit: si no, git show muestra primero los datos del tag
-        ref = git_ok(raiz, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}") or ref
+        ref = git_ok(raiz, "rev-parse", "--verify", "--quiet", "--end-of-options", f"{ref}^{{commit}}") or ref
         datos = git_ok(
             raiz,
             "show",
             "-s",
             "--format=%H%x1f%h%x1f%an%x1f%ae%x1f%ad%x1f%ar%x1f%P%x1f%D%x1f%s%x1f%b%x1fFIN",
             "--date=format:%d/%m/%Y %H:%M",
+            "--end-of-options",
             ref,
         )
         partes = (datos or "").split("\x1f")

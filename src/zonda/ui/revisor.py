@@ -6,7 +6,7 @@ import subprocess
 import threading
 from pathlib import Path
 
-from zonda.agentes import nombre_agente, pedido_agente, ruta_agente
+from zonda.agentes import carpeta_pedidos, nombre_agente, pedido_agente, ruta_agente
 from zonda.archivos import escribir_texto, leer_texto
 from zonda.colores import COLORES_ESTADO, tono
 from zonda.conflictos import partes_conflicto, unir_partes
@@ -475,7 +475,7 @@ class Revisor:
             self.mensaje.grab_focus()
 
         argv, entrada = pedido_agente(agente, prompt)
-        self.app.correr(raiz, argv, fin, entrada=entrada, solo_stdout=True)
+        self.app.correr(carpeta_pedidos(), argv, fin, entrada=entrada, solo_stdout=True)
 
     # --- datos de git ---
     def raiz(self):
