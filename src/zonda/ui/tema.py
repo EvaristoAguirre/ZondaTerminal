@@ -156,6 +156,11 @@ window.brisa scrollbar { background: transparent; border: none; }
 window.brisa scrollbar slider { background: alpha(#ffffff, 0.16); border: none; border-radius: 0; min-width: 6px; min-height: 6px; }
 window.brisa scrollbar slider:hover { background: alpha(#ffffff, 0.3); }
 window.brisa separator { background: alpha(#ffffff, 0.06); }
+window.brisa infobar, window.brisa infobar > revealer > box { background: #1f1f29; background-image: none; border: none;
+                      border-bottom: 1px solid alpha(#a78bfa, 0.45); box-shadow: none; }
+window.brisa infobar .texto-aviso { color: #e7e5f0; }
+window.brisa infobar button label { color: #d9d6e6; }
+window.brisa infobar button.suggested-action label { color: #19142b; }
 popover.background { background: #1e1e27; border: 1px solid #30303c; border-radius: 0; box-shadow: 0 6px 20px alpha(black, 0.45); }
 popover.background button { border-radius: 0; }
 menu, .menu, .context-menu { background: #1e1e27; padding: 6px; border-radius: 0; border: 1px solid #30303c; }

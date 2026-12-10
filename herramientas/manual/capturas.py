@@ -570,6 +570,15 @@ def escenas():
         foto_ventana(acerca.d, "acerca.png")
         acerca.d.destroy()
 
+        print("— actualizaciones", flush=True)
+        from zonda import __version__, actualizar
+
+        actualizar.instalada = lambda: True  # la demo corre desde el repo: se muestra la barra de la Zonda instalada
+        mayor, menor, _ = actualizar.tupla(__version__)
+        app.actualizaciones.ofrecer(f"{mayor}.{menor + 1}.0")
+        foto("actualizacion.png", recorte=(0, 0, app.win.get_allocated_width(), 150))
+        app.actualizaciones.barra.hide()
+
         print("— comandos personalizados", flush=True)
         v = app.editar_comandos()
         v.vista.get_selection().select_path("1")

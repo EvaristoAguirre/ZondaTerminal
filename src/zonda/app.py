@@ -30,6 +30,7 @@ from zonda.config import (
 from zonda.git import ErrorGit, git, git_ok
 from zonda.sistema import entorno_interactivo, escribir_autoarranque, limpiar_entorno
 from zonda.textos import bonita, plural
+from zonda.ui.actualizacion import Actualizaciones
 from zonda.ui.explorador import Explorador
 from zonda.ui.gtk import Gdk, Gio, GLib, Gtk, Vte
 from zonda.ui.iconos import precargar_iconos
@@ -155,6 +156,7 @@ class Zonda(Gtk.Application):
 
         GLib.timeout_add(1000, self._cada_segundo)
         GLib.timeout_add_seconds(3, self._autoguardar)
+        self.actualizaciones.empezar()
         # Al apagar o cerrar sesión llega SIGTERM/SIGHUP: se guarda todo antes de salir.
         try:
             gi.require_version("GLibUnix", "2.0")
@@ -263,7 +265,12 @@ class Zonda(Gtk.Application):
         self.principal.pack2(self.notas.caja, True, False)
         self.division.pack2(self.principal, True, False)
         self.division.set_position(max(190, ventana.get("barra", 240)))
-        win.add(self.division)
+        # Arriba de todo, el aviso de versión nueva (oculto hasta que haya una)
+        self.actualizaciones = Actualizaciones(self)
+        todo = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        todo.pack_start(self.actualizaciones.barra, False, False, 0)
+        todo.pack_start(self.division, True, True, 0)
+        win.add(todo)
         self.explorador_al_inicio = bool(datos.get("visible"))
 
     def _menu_principal(self):
@@ -312,6 +319,8 @@ class Zonda(Gtk.Application):
                 for c, i in self.items_agente.items()
             ],
         )
+        buscar_version = Gtk.MenuItem(label="Buscar actualizaciones")
+        buscar_version.connect("activate", lambda *_: self.actualizaciones.buscar(a_mano=True))
         manual = Gtk.MenuItem(label="Manual de uso   (F1)")
         manual.connect("activate", lambda *_: self.abrir_manual())
         acerca = Gtk.MenuItem(label=f"Acerca de {NOMBRE}")
@@ -328,6 +337,7 @@ class Zonda(Gtk.Application):
             carpeta,
             Gtk.SeparatorMenuItem(),
             manual,
+            buscar_version,
             acerca,
         ):
             menu.append(item)
