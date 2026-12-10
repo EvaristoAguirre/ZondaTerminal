@@ -171,8 +171,8 @@ Antes de cada push corre [`.githooks/pre-push`](.githooks/pre-push) (si no sale 
 2. ruff revisa el estilo y los errores típicos, incluidas sus reglas de seguridad (`S`, las de bandit).
 3. Las pruebas unitarias. Con `ZONDA_PREPUSH_COMPLETO=1 git push`, todas.
 
-En GitHub, [los mismos controles](.github/workflows/controles.yml) corren en cada push a `main` o `develop`, con
-las pruebas de la app de verdad incluidas.
+En GitHub, [los mismos controles](.github/workflows/controles.yml) corren en cada push a `main` o `develop`. Las
+pruebas de la app de verdad (`tests/integracion`) corren en tu máquina: `ZONDA_PREPUSH_COMPLETO=1 git push`.
 
 Commits con [Conventional Commits](https://www.conventionalcommits.org/es/) en español (`feat:`, `fix:`,
 `refactor:`…).
