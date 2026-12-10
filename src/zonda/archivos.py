@@ -1,22 +1,40 @@
 """Leer y escribir texto sin cambiar los saltos de línea ni dejar archivos a medias."""
 
+import contextlib
 import os
 import shutil
+import tempfile
 
 
-def leer_texto(ruta):
-    """El texto de un archivo tal cual (sin convertir los saltos de línea, para no cambiarlos al guardar)."""
+def leer_texto(ruta, tope=None):
+    """El texto de un archivo tal cual (sin convertir los saltos de línea, para no cambiarlos al guardar).
+    tope: cuántos caracteres leer como mucho."""
     with open(ruta, encoding="utf-8", errors="replace", newline="") as f:
-        return f.read()
+        return f.read(tope if tope is not None else -1)
 
 
 def escribir_texto(ruta, texto):
-    """Escribe sin dejar el archivo a medias si algo falla en el medio."""
-    tmp = os.path.join(os.path.dirname(ruta), f".{os.path.basename(ruta)}.zonda-tmp")
-    with open(tmp, "w", encoding="utf-8", newline="") as f:
-        f.write(texto)
+    """Escribe sin dejar el archivo a medias si algo falla en el medio.
+
+    El temporal se crea nuevo, con un nombre al azar y en exclusiva: si un repo o un vault trajera un enlace
+    simbólico con el nombre del temporal, escribirlo pisaría el archivo al que apunta (tu ~/.bashrc, por ejemplo)."""
+    carpeta, nombre = os.path.split(os.path.abspath(ruta))
+    fd, tmp = tempfile.mkstemp(dir=carpeta, prefix=f".{nombre}.", suffix=".zonda-tmp")
     try:
-        shutil.copymode(ruta, tmp)
-    except OSError:
-        pass
-    os.replace(tmp, ruta)
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
+            f.write(texto)
+        try:
+            shutil.copymode(ruta, tmp)
+        except OSError:
+            os.chmod(tmp, 0o666 & ~_umask())  # archivo nuevo: los permisos de siempre, no los 0600 de mkstemp
+        os.replace(tmp, ruta)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
+
+
+def _umask():
+    actual = os.umask(0o022)
+    os.umask(actual)
+    return actual
