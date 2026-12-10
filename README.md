@@ -2,6 +2,8 @@
 
 <img src="src/zonda/icono/zonda.svg" width="96" alt="El ícono de Zonda Terminal">
 
+[![Controles](https://github.com/NikozV/ZondaTerminal/actions/workflows/controles.yml/badge.svg?branch=develop)](https://github.com/NikozV/ZondaTerminal/actions/workflows/controles.yml)
+
 Tus proyectos, cada uno con sus terminales y su agente de código (Claude Code, Codex o Gemini CLI), en una sola
 ventana. La sesión se guarda sola: al volver a abrir, aunque hayas apagado la PC, cada proyecto vuelve con sus
 paneles, cada agente retoma su conversación y cada terminal vuelve a su carpeta con lo que tenía en pantalla.
@@ -112,6 +114,7 @@ La lógica (git, agentes, notas) no depende de la interfaz, así se prueba sola.
 ```bash
 python3 -m venv --system-site-packages .venv      # --system-site-packages: usa el GTK del sistema
 .venv/bin/pip install ruff pytest
+git config core.hooksPath .githooks               # el control antes de cada push (una vez por clon)
 bin/zonda                                          # corre la app desde el repo
 ```
 
@@ -152,9 +155,19 @@ molesta a la Zonda que tengas abierta.
 Estilo:
 
 ```bash
-.venv/bin/ruff check src tests
-.venv/bin/ruff format src tests
+.venv/bin/ruff check src tests herramientas
+.venv/bin/ruff format src tests herramientas
 ```
+
+Antes de cada push corre [`.githooks/pre-push`](.githooks/pre-push) (si no sale bien, el push no sale):
+
+1. [gitleaks](https://github.com/gitleaks/gitleaks) revisa que los commits que subes no tengan claves, tokens ni
+   contraseñas.
+2. ruff revisa el estilo y los errores típicos, incluidas sus reglas de seguridad (`S`, las de bandit).
+3. Las pruebas unitarias. Con `ZONDA_PREPUSH_COMPLETO=1 git push`, todas.
+
+En GitHub, [los mismos controles](.github/workflows/controles.yml) corren en cada push a `main` o `develop`, con
+las pruebas de la app de verdad incluidas.
 
 Commits con [Conventional Commits](https://www.conventionalcommits.org/es/) en español (`feat:`, `fix:`,
 `refactor:`…).
