@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+# Antes de cada push: que no se escape ningún secreto y que el código esté sano. Si algo falla, el push no sale.
+#
+#   1. gitleaks revisa los commits que vas a subir (claves, tokens, contraseñas).
+#   2. ruff revisa el estilo y los errores típicos, incluidas sus reglas de seguridad.
+#   3. Las pruebas unitarias (unos segundos). Con ZONDA_PREPUSH_COMPLETO=1, también las de la app de verdad.
+#
+# Se activa una vez por clon:  git config core.hooksPath .githooks
+# Para saltarlo una vez (solo si sabes por qué):  git push --no-verify
+set -euo pipefail
+cd "$(git rev-parse --show-toplevel)"
+
+cero=0000000000000000000000000000000000000000
+rangos=()
+while read -r _ref_local sha_local _ref_remota sha_remoto; do
+    [[ "$sha_local" == "$cero" ]] && continue  # borrar algo del remoto: no hay commits que revisar
+    if [[ "$sha_remoto" == "$cero" ]]; then
+        rangos+=("$sha_local --not --remotes")  # algo nuevo: lo que todavía no está en ningún remoto
+    else
+        rangos+=("$sha_remoto..$sha_local")
+    fi
+done
+
+falla() {
+    echo "✘ $1" >&2
+    echo "  El push no salió. Arréglalo y vuelve a intentar." >&2
+    exit 1
+}
+
+echo "→ 1/3 secretos (gitleaks)"
+if ! command -v gitleaks >/dev/null; then
+    falla "falta gitleaks: https://github.com/gitleaks/gitleaks#installing"
+fi
+for rango in "${rangos[@]}"; do
+    gitleaks git --no-banner --redact --verbose --log-level warn --log-opts="$rango" . || falla "gitleaks encontró algo que parece un secreto"
+done
+
+python=python3
+ruff=ruff
+[[ -x .venv/bin/python ]] && python=.venv/bin/python
+[[ -x .venv/bin/ruff ]] && ruff=.venv/bin/ruff
+
+echo "→ 2/3 estilo y errores típicos (ruff)"
+"$ruff" check -q src tests herramientas || falla "ruff encontró problemas (ruff check --fix arregla muchos)"
+"$ruff" format -q --check src tests herramientas || falla "falta dar formato: $ruff format src tests herramientas"
+
+if [[ "${ZONDA_PREPUSH_COMPLETO:-}" == "1" ]]; then
+    echo "→ 3/3 todas las pruebas"
+    "$python" -m pytest -q -p no:cacheprovider tests >/dev/null || falla "alguna prueba falla: $python -m pytest tests"
+else
+    echo "→ 3/3 pruebas unitarias"
+    "$python" -m pytest -q -p no:cacheprovider tests/unit >/dev/null || falla "alguna prueba falla: $python -m pytest tests/unit"
+fi
+echo "✔ todo en orden"
