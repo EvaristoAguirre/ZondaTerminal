@@ -74,3 +74,11 @@ def carpeta_privada(carpeta):
     carpeta.mkdir(mode=0o700, parents=True, exist_ok=True)
     os.chmod(carpeta, 0o700)
     return carpeta
+
+
+# ☰ → Opciones (se guardan en la sesión)
+OPCIONES = {
+    "guardar_pantallas": True,  # guardar lo que muestra cada terminal, para verlo al volver a abrir
+    "correr_comandos": True,  # al abrir, volver a correr los comandos de los paneles (npm run dev…)
+    "imagenes_remotas": True,  # en las notas, cargar las imágenes de internet (como Obsidian)
+}

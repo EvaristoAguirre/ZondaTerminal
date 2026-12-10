@@ -4,6 +4,9 @@ Cada escenario es un programa aparte (GTK necesita su propio proceso). Lo lanza 
 con una carpeta de datos temporal y agentes falsos en el PATH. Termina con código 0 si todas las verificaciones pasan.
 """
 
+import contextlib
+import os
+import signal
 import sys
 import time
 import traceback
@@ -116,4 +119,13 @@ class Escenario:
         self.app.connect("activate", lambda *_: (GLib.timeout_add(100, self._responder), GLib.timeout_add(1200, empezar)))
         self.app.run([sys.argv[0]])
         print(f"\n{len(self.fallas)} fallas" + (":\n  - " + "\n  - ".join(self.fallas) if self.fallas else ""), flush=True)
-        return 1 if self.fallas else 0
+        codigo = 1 if self.fallas else 0
+        # broadwayd se cae (y Ubuntu muestra «error interno») si la app se desconecta: se lo cierra antes con
+        # SIGKILL, que no deja informe, y se sale sin volver a tocar la pantalla.
+        pid = os.environ.get("ZONDA_BROADWAYD_PID")
+        if pid:
+            sys.stderr.flush()
+            with contextlib.suppress(OSError, ValueError):
+                os.kill(int(pid), signal.SIGKILL)
+            os._exit(codigo)
+        return codigo

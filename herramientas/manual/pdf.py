@@ -219,7 +219,9 @@ def a_pdf(pagina_html, base, destino):
 
 def main():
     if sys.argv[1:2] == ["--imprimir"]:
-        return imprimir(Path(sys.argv[2]))
+        from pantalla import correr_y_terminar
+
+        return correr_y_terminar(imprimir, Path(sys.argv[2]))
     from zonda.manual import HUELLA, PDF, huella
 
     if not shutil.which("broadwayd"):
@@ -233,6 +235,7 @@ def main():
                 break
         entorno = {k: v for k, v in os.environ.items() if k not in ("DISPLAY", "WAYLAND_DISPLAY")}
         entorno.update(GDK_BACKEND="broadway", BROADWAY_DISPLAY=f":{n}", NO_AT_BRIDGE="1", LC_ALL="C.UTF-8", LANGUAGE="C")
+        entorno["ZONDA_BROADWAYD_PID"] = str(broadway.pid)  # la app lo cierra antes de irse: ver pantalla.py
         try:
             r = subprocess.run([sys.executable, __file__, "--imprimir", str(nuevo)], env=entorno, timeout=300)
         finally:

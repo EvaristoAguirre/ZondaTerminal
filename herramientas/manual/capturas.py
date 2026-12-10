@@ -611,7 +611,9 @@ def escenas():
 # ------------------------------------------------------------------ armar, lanzar Broadway y sacar las fotos
 def main():
     if sys.argv[1:2] == ["--escenas"]:
-        return escenas()
+        from pantalla import correr_y_terminar
+
+        return correr_y_terminar(escenas)
     if not shutil.which("broadwayd"):
         sys.exit("Hace falta broadwayd (viene con GTK 3: paquete libgtk-3-bin).")
     base = Path(tempfile.mkdtemp(prefix="zonda-manual-"))
@@ -632,6 +634,7 @@ def main():
             XDG_DATA_HOME=str(casa / ".local/share"),
             ZONDA_DIR=str(cfg),
             ZONDA_TAREAS=str(tareas),
+            ZONDA_BROADWAYD_PID=str(broadway.pid),  # la app lo cierra antes de irse: ver pantalla.py
             PATH=f"{AQUI / 'agentes'}:/usr/local/bin:/usr/bin:/bin",
         )
         try:

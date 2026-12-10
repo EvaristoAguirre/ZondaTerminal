@@ -31,7 +31,8 @@ pytestmark = [
 @contextlib.contextmanager
 def pantalla_invisible():
     """Un broadwayd para un solo escenario: la app corre de verdad pero no aparece en tu pantalla.
-    Uno por escenario porque broadwayd a veces se cae cuando una app se cierra."""
+    broadwayd se cae (SIGABRT, y Ubuntu muestra «error interno») cuando una app se desconecta: por eso hay uno por
+    escenario, y el escenario lo cierra con SIGKILL antes de irse (ZONDA_BROADWAYD_PID, ver apoyo.py)."""
     for n in range(70, 99):
         proceso = subprocess.Popen(["broadwayd", f":{n}"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         time.sleep(0.4)
@@ -40,7 +41,12 @@ def pantalla_invisible():
     else:
         pytest.fail("no se pudo abrir una pantalla invisible (broadwayd)")
     try:
-        yield {"GDK_BACKEND": "broadway", "BROADWAY_DISPLAY": f":{n}", "NO_AT_BRIDGE": "1"}
+        yield {
+            "GDK_BACKEND": "broadway",
+            "BROADWAY_DISPLAY": f":{n}",
+            "NO_AT_BRIDGE": "1",
+            "ZONDA_BROADWAYD_PID": str(proceso.pid),
+        }
     finally:
         proceso.terminate()
         with contextlib.suppress(subprocess.TimeoutExpired):
@@ -163,6 +169,17 @@ def test_actualizaciones(tmp_path, monkeypatch):
     carpeta.mkdir()
     configurar(tmp_path, [{"nombre": "uno", "ruta": str(carpeta), "paneles": [""]}])
     correr("actualizaciones.py", tmp_path, marca)
+
+
+def test_opciones(tmp_path):
+    carpeta = tmp_path / "proyecto"
+    carpeta.mkdir()
+    configurar(
+        tmp_path,
+        [{"nombre": "uno", "ruta": str(carpeta), "paneles": ["echo corrio-$((40+2))"]}],
+        opciones={"correr_comandos": False},
+    )
+    correr("opciones.py", tmp_path)
 
 
 def test_explorador(tmp_path):
