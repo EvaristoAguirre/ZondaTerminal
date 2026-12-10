@@ -6,6 +6,8 @@ import re
 import sys
 from pathlib import Path
 
+from zonda.plataforma import archivo_autoarranque
+
 HOME = Path.home()
 DIR = Path(os.environ.get("ZONDA_DIR") or HOME / ".config" / "zonda")
 PROYECTOS = DIR / "proyectos.json"
@@ -29,7 +31,7 @@ def _tareas():
 TAREAS = _tareas()
 # El ejecutable de Zonda (lo usan los hooks y el autoarranque). Lo fija zonda.cli al arrancar.
 SCRIPT = Path(sys.argv[0]).resolve()
-AUTOSTART = Path(os.environ.get("XDG_CONFIG_HOME") or HOME / ".config") / "autostart" / "zonda.desktop"
+AUTOSTART = archivo_autoarranque(HOME, os.environ.get("XDG_CONFIG_HOME") or HOME / ".config")
 
 NOMBRE_VALIDO = re.compile(r"^[\w.-]+$")
 LINEAS_GUARDADAS = 3000

@@ -4,6 +4,7 @@ import os
 import subprocess
 
 from zonda import ICONO, ID_APP, NOMBRE, config
+from zonda.plataforma import BANDERA_SHELL, comando_aviso, contenido_autoarranque
 
 SHELL = os.environ.get("SHELL") or "/bin/bash"
 MARCA_PATH = "__ZONDA_PATH__"  # antes del PATH, para encontrarlo entre lo que imprima tu .bashrc
@@ -22,17 +23,13 @@ def valor_exec(ruta):
 def escribir_autoarranque():
     """El acceso que abre la app al iniciar sesión (☰ → Abrir … al iniciar sesión)."""
     config.AUTOSTART.parent.mkdir(parents=True, exist_ok=True)
-    config.AUTOSTART.write_text(
-        f"[Desktop Entry]\nType=Application\nName={NOMBRE}\nExec={valor_exec(config.SCRIPT)}\nIcon={ID_APP}\n"
-        "X-GNOME-Autostart-enabled=true\n",
-        encoding="utf-8",
-    )
+    config.AUTOSTART.write_text(contenido_autoarranque(config.SCRIPT, NOMBRE, ID_APP, valor_exec), encoding="utf-8")
 
 
 def avisar(titulo, texto):
     try:
         subprocess.Popen(
-            ["notify-send", "-a", NOMBRE, "-i", str(ICONO), titulo, texto],
+            comando_aviso(titulo, texto, NOMBRE, ICONO),
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
@@ -49,22 +46,6 @@ def limpiar_entorno():
             del os.environ[clave]
 
 
-def procesos_de_sesion(sid):
-    """Todos los procesos que arrancaron en la terminal de un panel (VTE le da su propia sesión)."""
-    pids = []
-    for entrada in os.listdir("/proc"):
-        if not entrada.isdigit():
-            continue
-        try:
-            with open(f"/proc/{entrada}/stat") as f:
-                stat = f.read()
-            if int(stat[stat.rfind(")") + 2 :].split()[3]) == sid:
-                pids.append(int(entrada))
-        except (OSError, ValueError, IndexError):
-            pass
-    return pids
-
-
 _ENTORNO = None
 
 
@@ -76,7 +57,7 @@ def entorno_interactivo():
         entorno = dict(os.environ)
         try:
             r = subprocess.run(
-                [SHELL, "-ic", f'printf "\\n{MARCA_PATH}%s\\n" "$PATH"'],
+                [SHELL, BANDERA_SHELL, f'printf "\\n{MARCA_PATH}%s\\n" "$PATH"'],
                 capture_output=True,
                 text=True,
                 timeout=20,
