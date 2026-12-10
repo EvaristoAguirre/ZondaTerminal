@@ -149,6 +149,22 @@ def test_comandos(tmp_path):
     correr("comandos.py", tmp_path)
 
 
+def test_actualizaciones(tmp_path, monkeypatch):
+    remoto = RepoDePrueba(tmp_path / "zonda-remoto")  # el «GitHub» de la prueba
+    remoto.escribir("instalar.sh", 'echo "instalada $(cat src/zonda/__init__.py)" > "$MARCA"\n')
+    remoto.escribir("src/zonda/__init__.py", '__version__ = "99.0.0"\n')
+    remoto.commit("chore: versión 99.0.0")
+    remoto.git("tag", "-a", "v99.0.0", "-m", "versión 99.0.0")
+    marca = tmp_path / "instalada.txt"
+    monkeypatch.setenv("ZONDA_REPO_ACTUALIZACIONES", str(remoto.ruta))
+    monkeypatch.setenv("ZONDA_ACTUALIZACIONES_SEG", "1")
+    monkeypatch.setenv("MARCA", str(marca))
+    carpeta = tmp_path / "proyecto"
+    carpeta.mkdir()
+    configurar(tmp_path, [{"nombre": "uno", "ruta": str(carpeta), "paneles": [""]}])
+    correr("actualizaciones.py", tmp_path, marca)
+
+
 def test_explorador(tmp_path):
     r = RepoDePrueba(tmp_path / "repo")
     r.commit("inicio", **{".gitignore": "node_modules/\n", "a.txt": "a\n", "b.txt": "b\n", "src__main.py": "print(1)\n"})

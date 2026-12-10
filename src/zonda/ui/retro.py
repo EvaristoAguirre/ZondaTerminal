@@ -121,6 +121,11 @@ menuitem accelerator { color: alpha($menu_texto, 0.6); }
 popover.background { background: $menu; color: $menu_texto; border-style: solid; border-width: $bw; border-color: $menu_borde;
   border-radius: 0; box-shadow: none; }
 popover modelbutton:hover { background: $menu_sel; color: $menu_sel_texto; }
+infobar, infobar > revealer > box { background: $aviso; background-image: none; color: $aviso_texto; border: none;
+  border-bottom: $bw solid $sombra; box-shadow: none; }
+infobar .texto-aviso, infobar button.close { color: $aviso_texto; text-shadow: none; }
+infobar button label { color: $boton_texto; }  /* el tema de GTK pinta las etiquetas de la barra: se repite el color */
+infobar button.suggested-action label { color: $principal_texto; }
 tooltip.background, tooltip { background: $tooltip; border: 1px solid $tooltip_borde; border-radius: 0; box-shadow: none; }
 tooltip label { color: $tooltip_texto; text-shadow: none; }
 """)
@@ -429,6 +434,8 @@ TEMAS_RETRO = {
             fila_hover="#0000cc",
             canal="#0000aa",
             deslizador="#00aaaa",
+            aviso="#00aaaa",
+            aviso_texto="#000000",
         ),
         "claro": _turbo(  # los cuadros de diálogo grises
             fondo="#aaaaaa",
@@ -478,6 +485,8 @@ TEMAS_RETRO = {
             fila_hover="#3fc4c4",
             canal="#00aaaa",
             deslizador="#0000aa",
+            aviso="#00aaaa",
+            aviso_texto="#000000",
         ),
     },
 }
@@ -500,6 +509,8 @@ def variables(nombre, modo):
     v.setdefault("menu_sel_texto", v["sel_texto"])
     v.setdefault("titulo_marcado_texto", v["titulo_texto"])
     v.setdefault("titulo_hover_texto", v["titulo_texto"])
+    v.setdefault("aviso", v["activo"])  # la barra de avisos (versión nueva): como la cabecera del panel activo
+    v.setdefault("aviso_texto", v["activo_texto"])
     v.setdefault("principal_hover", f"shade({v['principal']}, 1.08)")
     v.setdefault("deslizador_hover", f"shade({v['deslizador']}, 1.1)")
     v.setdefault("foco", v["acento"])
