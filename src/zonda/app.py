@@ -33,6 +33,7 @@ from zonda.git import ErrorGit, git, git_ok
 from zonda.sistema import entorno_interactivo, escribir_autoarranque, limpiar_entorno
 from zonda.textos import bonita, plural
 from zonda.ui.actualizacion import Actualizaciones
+from zonda.ui.costo import CostoDeHoy
 from zonda.ui.explorador import Explorador
 from zonda.ui.gtk import Gdk, Gio, GLib, Gtk, Vte
 from zonda.ui.iconos import precargar_iconos
@@ -160,6 +161,7 @@ class Zonda(Gtk.Application):
         GLib.timeout_add(1000, self._cada_segundo)
         GLib.timeout_add_seconds(3, self._autoguardar)
         self.actualizaciones.empezar()
+        self.costo.empezar()
         # Al apagar o cerrar sesión llega SIGTERM/SIGHUP: se guarda todo antes de salir.
         try:
             gi.require_version("GLibUnix", "2.0")
@@ -208,6 +210,8 @@ class Zonda(Gtk.Application):
         self.boton_modo = Gtk.Button()
         self.boton_modo.connect("clicked", lambda *_: self.alternar_modo())
         self.cabecera.pack_end(self.boton_modo)
+        self.costo = CostoDeHoy(self)  # «Hoy US$ …»: lo que llevas hoy en Claude Code
+        self.cabecera.pack_end(self.costo.boton)
         win.set_titlebar(self.cabecera)
 
         self.division = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL)
@@ -329,6 +333,7 @@ class Zonda(Gtk.Application):
             ("guardar_pantallas", "Guardar lo que muestra cada terminal"),
             ("correr_comandos", "Al abrir, volver a correr los comandos de los paneles"),
             ("imagenes_remotas", "Cargar las imágenes de internet en las notas"),
+            ("costo_hoy", "Mostrar arriba lo que llevas hoy en Claude Code (a precio de la API)"),
         ):
             item = Gtk.CheckMenuItem(label=texto, active=OPCIONES[clave])
             item.connect("toggled", lambda i, c=clave: self.poner_opcion(c, i.get_active()))
@@ -1204,6 +1209,8 @@ class Zonda(Gtk.Application):
             for archivo in guardadas:
                 archivo.unlink(missing_ok=True)
         OPCIONES[clave] = valor
+        if clave == "costo_hoy":
+            self.costo.actualizar()
         if clave == "imagenes_remotas" and self.notas.rel and not self.notas.editando and self.notas.disco:
             self.notas.render(frac=self.notas.frac)  # la nota abierta, con o sin sus imágenes de internet
         self.sesion_cambiada()
