@@ -13,7 +13,7 @@ from urllib.parse import parse_qs, quote, unquote, urlencode
 from zonda.agentes import nombre_agente
 from zonda.archivos import escribir_texto, leer_texto
 from zonda.colores import MODO, TEMA, TEMAS, color_notas, tono, tono_css
-from zonda.config import leer_json
+from zonda.config import OPCIONES, leer_json
 from zonda.notas.boveda import Boveda, Indice
 from zonda.notas.markdown import CSS_NOTA, JS_NOTA, Markdown, politica_nota
 from zonda.notas.obsidian import CACHE, bibliotecas_obsidian, vaults_obsidian
@@ -807,7 +807,7 @@ class Notas:
         estilo = tono_css(CSS_NOTA.replace("MONO", mono).replace("--fondo:#1b1b22", "--fondo:" + TEMAS[TEMA["actual"]]["notas"]))
         return (
             f'<!doctype html><html data-modo="{MODO["actual"]}"><head><meta charset="utf-8">'
-            f'<meta http-equiv="Content-Security-Policy" content="{politica_nota(nonce)}">'
+            f'<meta http-equiv="Content-Security-Policy" content="{politica_nota(nonce, OPCIONES["imagenes_remotas"])}">'
             f"<style>{estilo}</style></head>"
             f'<body{datos}><article><h1 class="titulo-nota">{_esc(titulo)}</h1>{cuerpo}</article>{pie}'
             f'{scripts}<script nonce="{nonce}">{JS_NOTA}</script></body></html>'

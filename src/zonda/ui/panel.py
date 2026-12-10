@@ -21,7 +21,18 @@ from zonda.agentes import (
     tipo_de,
 )
 from zonda.colores import colores_terminal
-from zonda.config import DIR, EVENTOS, GEMINI_SETTINGS, HOME, HOOKS, LINEAS_GUARDADAS, SCROLL, leer_json
+from zonda.config import (
+    DIR,
+    EVENTOS,
+    GEMINI_SETTINGS,
+    HOME,
+    HOOKS,
+    LINEAS_GUARDADAS,
+    OPCIONES,
+    SCROLL,
+    carpeta_privada,
+    leer_json,
+)
 from zonda.hooks import evento_valido
 from zonda.sistema import SHELL, procesos_de_sesion
 from zonda.textos import URL, bonita, plural
@@ -36,6 +47,9 @@ PCRE2_CASELESS = 0x00000008
 # ---------------------------------------------------------------------------
 # Un panel = una terminal dentro de un proyecto o tarea
 # ---------------------------------------------------------------------------
+
+
+PENDIENTE = "⏎ Enter para correr:"  # un comando restaurado que espera que lo corras
 
 
 class Panel:
@@ -369,9 +383,16 @@ class Panel:
         # Primera vez en este proyecto: retoma la última conversación que tenías ahí.
         return f"{base} --continue || {{ clear; {base}; }}"
 
-    def arrancar(self):
+    def arrancar(self, restaurado=False):
+        """restaurado: lo abre la sesión guardada (al abrir Zonda o un proyecto), no tú. Con la opción apagada, un
+        panel de comando (npm run dev…) no corre solo: muestra el comando y espera un Enter."""
         if self.tipo != "agente":
             self._restaurar_pantalla()
+        if restaurado and self.tipo == "comando" and not OPCIONES["correr_comandos"]:
+            self.term.feed(f"\r\n\x1b[1m{PENDIENTE}\x1b[0m {self.cmd}\r\n".encode())
+            self.terminado = True  # el Enter de _tecla lo arranca
+            self.actualizar_cabecera()
+            return
         ruta = self.proyecto.ruta
         cwd = self.cwd if os.path.isdir(self.cwd) else (ruta if os.path.isdir(ruta) else str(HOME))
         env = [f"ZONDA_PANE={self.id}", f"ZONDA_PROYECTO={self.proyecto.clave}", f"ZONDA_DIR={DIR}"]
@@ -392,6 +413,8 @@ class Panel:
         self.pid = pid
 
     def _restaurar_pantalla(self):
+        if not OPCIONES["guardar_pantallas"]:
+            return
         archivo = SCROLL / f"{self.id}.txt"
         try:
             texto = archivo.read_text(encoding="utf-8").rstrip()
@@ -404,7 +427,7 @@ class Panel:
         self.term.feed(f"\x1b[2m{bloque}\x1b[0m\r\n\x1b[2;3m── restaurado de la sesión del {cuando} ──\x1b[0m\r\n".encode())
 
     def guardar_pantalla(self, forzar=False):
-        if self.tipo == "agente" or not (self.sucio or forzar):
+        if self.tipo == "agente" or not (self.sucio or forzar) or not OPCIONES["guardar_pantallas"]:
             return
         try:
             flujo = Gio.MemoryOutputStream.new_resizable()
@@ -413,10 +436,14 @@ class Panel:
             texto = flujo.steal_as_bytes().get_data().decode("utf-8", "replace")
         except GLib.Error:
             return
-        lineas = [linea for linea in texto.rstrip().split("\n") if not linea.startswith("── restaurado de la sesión")]
+        lineas = [
+            linea for linea in texto.rstrip().split("\n") if not linea.startswith(("── restaurado de la sesión", PENDIENTE))
+        ]
         lineas = lineas[-LINEAS_GUARDADAS:]
-        SCROLL.mkdir(parents=True, exist_ok=True)
-        (SCROLL / f"{self.id}.txt").write_text("\n".join(lineas) + "\n", encoding="utf-8")
+        carpeta_privada(SCROLL)  # puede haber claves o tokens que pasaron por la pantalla: solo para ti
+        archivo = SCROLL / f"{self.id}.txt"
+        archivo.write_text("\n".join(lineas) + "\n", encoding="utf-8")
+        os.chmod(archivo, 0o600)
         self.sucio = False
 
     def cwd_actual(self):

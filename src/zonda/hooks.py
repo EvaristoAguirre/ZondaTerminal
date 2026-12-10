@@ -8,7 +8,7 @@ import subprocess
 import sys
 import time
 
-from zonda.config import EVENTOS
+from zonda.config import EVENTOS, carpeta_privada
 
 log = logging.getLogger(__name__)
 
@@ -59,7 +59,7 @@ def modo_hook():
                 "tipo": datos.get("notification_type"),
             }
         info.update(agente=agente, t=time.time())
-        EVENTOS.mkdir(parents=True, exist_ok=True)
+        carpeta_privada(EVENTOS)
         tmp = EVENTOS / f".{panel}.tmp"
         tmp.write_text(json.dumps(info))
         tmp.replace(EVENTOS / f"{panel}.json")

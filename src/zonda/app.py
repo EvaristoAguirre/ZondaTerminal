@@ -19,7 +19,9 @@ from zonda.config import (
     DIR,
     HOME,
     NOMBRE_VALIDO,
+    OPCIONES,
     PROYECTOS,
+    SCROLL,
     SESION,
     TAREAS,
     carpeta_privada,
@@ -88,7 +90,7 @@ class Zonda(Gtk.Application):
         while self.cola:
             panel = self.cola.pop(0)
             if panel in panel.proyecto.paneles and not self.saliendo:
-                panel.arrancar()
+                panel.arrancar(restaurado=True)
                 break
         if self.cola:
             GLib.timeout_add(400, self._arrancar_siguiente)
@@ -121,6 +123,7 @@ class Zonda(Gtk.Application):
         ventana = sesion.get("ventana", {})
         self.escala = float(ventana.get("escala", 1.0))
         TEMA["actual"] = ventana.get("tema") if ventana.get("tema") in TEMAS else "rustico"
+        OPCIONES.update({k: bool(v) for k, v in (ventana.get("opciones") or {}).items() if k in OPCIONES})
         AGENTE["defecto"] = ventana.get("agente") if ventana.get("agente") in AGENTES else "claude"
         self._crear_ventana(ventana)
         self.aplicar_tema(TEMA["actual"])
@@ -319,6 +322,19 @@ class Zonda(Gtk.Application):
                 for c, i in self.items_agente.items()
             ],
         )
+        opciones = Gtk.MenuItem(label="Opciones")
+        sub = Gtk.Menu()
+        self.items_opcion = {}
+        for clave, texto in (
+            ("guardar_pantallas", "Guardar lo que muestra cada terminal"),
+            ("correr_comandos", "Al abrir, volver a correr los comandos de los paneles"),
+            ("imagenes_remotas", "Cargar las imágenes de internet en las notas"),
+        ):
+            item = Gtk.CheckMenuItem(label=texto, active=OPCIONES[clave])
+            item.connect("toggled", lambda i, c=clave: self.poner_opcion(c, i.get_active()))
+            sub.append(item)
+            self.items_opcion[clave] = item
+        opciones.set_submenu(sub)
         buscar_version = Gtk.MenuItem(label="Buscar actualizaciones")
         buscar_version.connect("activate", lambda *_: self.actualizaciones.buscar(a_mano=True))
         manual = Gtk.MenuItem(label="Manual de uso   (F1)")
@@ -332,6 +348,7 @@ class Zonda(Gtk.Application):
             alfabetico,
             Gtk.SeparatorMenuItem(),
             auto,
+            opciones,
             comandos,
             atajos,
             carpeta,
@@ -685,6 +702,13 @@ class Zonda(Gtk.Application):
         preparar = Gtk.Entry(
             text=sugerir_preparacion(padre.ruta), activates_default=True, placeholder_text="opcional, ej: pnpm install"
         )
+        aviso_preparar = Gtk.Label(
+            label="Corre los scripts de instalación del proyecto: en un repo que no conoces, revísalo antes.",
+            xalign=0,
+            wrap=True,
+            max_width_chars=60,
+        )
+        aviso_preparar.get_style_context().add_class("info-git")
         envs = sorted(f.name for f in Path(padre.ruta).glob(".env*") if f.is_file())
         copiar = Gtk.CheckButton(
             label=f"Copiar {', '.join(envs[:3])}{'…' if len(envs) > 3 else ''}" if envs else "Copiar archivos .env (no hay)",
@@ -709,6 +733,7 @@ class Zonda(Gtk.Application):
                 ("Desde la rama", base),
                 (f"Qué hará {nombre_agente(padre.agente)}", marco),
                 ("Preparar con", preparar),
+                ("", aviso_preparar),
                 ("", copiar),
                 ("", destino),
             ],
@@ -1162,6 +1187,27 @@ class Zonda(Gtk.Application):
         d.run()
         d.destroy()
 
+    def poner_opcion(self, clave, valor):
+        """☰ → Opciones. Dejar de guardar las pantallas borra lo que ya estaba guardado (primero pregunta)."""
+        if OPCIONES.get(clave) == valor:
+            return
+        if clave == "guardar_pantallas" and not valor:
+            guardadas = list(SCROLL.glob("*.txt"))
+            if guardadas and not self.confirmar(
+                "¿Dejar de guardar lo que muestra cada terminal?",
+                f"Se borra lo que ya estaba guardado ({plural(len(guardadas), 'terminal')}). "
+                "Al volver a abrir, las terminales empiezan vacías.",
+                "Dejar de guardar",
+            ):
+                self.items_opcion[clave].set_active(True)
+                return
+            for archivo in guardadas:
+                archivo.unlink(missing_ok=True)
+        OPCIONES[clave] = valor
+        if clave == "imagenes_remotas" and self.notas.rel and not self.notas.editando and self.notas.disco:
+            self.notas.render(frac=self.notas.frac)  # la nota abierta, con o sin sus imágenes de internet
+        self.sesion_cambiada()
+
     def abrir_enlace(self, uri, tiempo=None):
         """Abre un enlace que viene de afuera (una nota, la terminal). Las páginas web, los correos y los archivos que
         solo se miran se abren directo; lo demás puede ejecutar un programa, así que primero se pregunta; y el código
@@ -1218,6 +1264,7 @@ class Zonda(Gtk.Application):
                 "ancho": self.explorador.ancho(),
             },
             "notas": self.notas.a_sesion(),
+            "opciones": dict(OPCIONES),
         }
         if not self.win.is_maximized():
             ventana["ancho"], ventana["alto"] = self.win.get_size()

@@ -159,3 +159,78 @@ def test_el_vault_no_lee_lo_que_no_es_un_archivo(boveda, vault):
     i = boveda.escanear()
     assert "infinito.md" not in i.notas
     assert "Inicio.md" in i.notas
+
+
+# --- imágenes de internet en las notas (☰ → Opciones) ---
+@pytest.fixture
+def sin_imagenes_remotas():
+    from zonda.config import OPCIONES
+
+    OPCIONES["imagenes_remotas"] = False
+    yield
+    OPCIONES["imagenes_remotas"] = True
+
+
+def test_las_imagenes_de_internet_se_cargan_como_en_obsidian(boveda):
+    html = Markdown(boveda, "Inicio.md").documento("![logo](https://ejemplo.test/logo.png)")
+    assert '<img src="https://ejemplo.test/logo.png"' in html
+    assert "https:" in politica_nota("n")
+
+
+def test_sin_imagenes_de_internet_queda_un_enlace(boveda, sin_imagenes_remotas):
+    html = Markdown(boveda, "Inicio.md").documento(
+        '![logo](https://ejemplo.test/logo.png)\n\n<img src="https://ejemplo.test/pixel.gif">'
+    )
+    assert '<img src="https' not in html and "pixel.gif" not in html  # nada que avise al autor que abriste la nota
+    assert 'class="imagen-remota" href="https://ejemplo.test/logo.png"' in html
+    csp = politica_nota("n", remotas=False)
+    assert "img-src file: data:;" in csp and "https:" not in csp
+
+
+# --- el acceso del escritorio, con una carpeta personal con espacios ---
+RARA = 'casa con espacios y $signo `raro` "x"'
+
+
+def test_el_acceso_del_escritorio_anda_con_cualquier_ruta(tmp_path):
+    import time
+
+    import gi
+
+    gi.require_version("Gio", "2.0")
+    from gi.repository import Gio
+
+    from zonda.sistema import valor_exec
+
+    carpeta = tmp_path / RARA
+    (carpeta / "bin").mkdir(parents=True)
+    marca = tmp_path / "lanzado"
+    programa = carpeta / "bin" / "zonda"
+    programa.write_text(f"#!/bin/sh\necho ok > '{marca}'\n")
+    programa.chmod(0o755)
+    acceso = tmp_path / "prueba.desktop"
+    acceso.write_text(f"[Desktop Entry]\nType=Application\nName=Prueba\nExec={valor_exec(programa)}\n")
+    Gio.DesktopAppInfo.new_from_filename(str(acceso)).launch([], None)
+    fin = time.time() + 5
+    while time.time() < fin and not marca.exists():
+        time.sleep(0.05)
+    assert marca.exists()
+
+
+def test_el_instalador_escribe_el_acceso_con_comillas(tmp_path):
+    import subprocess
+
+    import gi
+
+    gi.require_version("GLib", "2.0")
+    from gi.repository import GLib
+
+    from conftest import REPO
+
+    casa = tmp_path / RARA
+    casa.mkdir()
+    entorno = {"HOME": str(casa), "PATH": os.environ["PATH"], "XDG_DATA_HOME": str(casa / ".local" / "share")}
+    subprocess.run(["bash", str(REPO / "instalar.sh")], env=entorno, check=True, capture_output=True)
+    k = GLib.KeyFile()
+    k.load_from_file(str(casa / ".local/share/applications/ar.zonda.Terminal.desktop"), GLib.KeyFileFlags.NONE)
+    argv = GLib.shell_parse_argv(k.get_string("Desktop Entry", "Exec"))[1]
+    assert argv == [str(casa / ".local" / "bin" / "zonda")]

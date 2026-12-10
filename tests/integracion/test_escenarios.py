@@ -171,6 +171,17 @@ def test_actualizaciones(tmp_path, monkeypatch):
     correr("actualizaciones.py", tmp_path, marca)
 
 
+def test_opciones(tmp_path):
+    carpeta = tmp_path / "proyecto"
+    carpeta.mkdir()
+    configurar(
+        tmp_path,
+        [{"nombre": "uno", "ruta": str(carpeta), "paneles": ["echo corrio-$((40+2))"]}],
+        opciones={"correr_comandos": False},
+    )
+    correr("opciones.py", tmp_path)
+
+
 def test_explorador(tmp_path):
     r = RepoDePrueba(tmp_path / "repo")
     r.commit("inicio", **{".gitignore": "node_modules/\n", "a.txt": "a\n", "b.txt": "b\n", "src__main.py": "print(1)\n"})
