@@ -41,6 +41,15 @@ def pasos(e):
     e.verificar(stat.S_IMODE(archivo.stat().st_mode) == 0o600, "y el archivo 0600", oct(archivo.stat().st_mode))
     e.verificar(PENDIENTE not in archivo.read_text(), "sin la línea de «Enter para correr»")
 
+    e.seccion("Lo que llevas hoy en Claude Code")
+    costo = app.costo
+    e.esperar(lambda: costo.boton.get_visible(), "aparece arriba", 10)
+    # 100 mil de salida a 20 y 1 millón leído de caché a 0,20 (Opus 5.5): 2,20; la línea repetida cuenta una vez
+    e.verificar(costo.etiqueta.get_text() == "Hoy US$ 2,20", "con lo de hoy, cada respuesta una vez", costo.etiqueta.get_text())
+    textos = [w.get_text() for w in e.widgets(costo.detalle, Gtk.Label)]
+    e.verificar("Opus 5.5" in textos and any("1 millón leídos de caché" in t for t in textos), "el detalle por modelo", textos)
+    e.verificar(any("precio de la API" in t for t in textos), "y aclara que es a precio de la API")
+
     e.seccion("Dejar de guardar lo que muestra cada terminal")
     menu = next(b for b in app.cabecera.get_children() if isinstance(b, Gtk.MenuButton)).get_popup()
     sub = next(i for i in menu.get_children() if i.get_label() == "Opciones").get_submenu()
@@ -51,8 +60,9 @@ def pasos(e):
             "Guardar lo que muestra cada terminal",
             "Al abrir, volver a correr los comandos de los paneles",
             "Cargar las imágenes de internet en las notas",
+            "Mostrar arriba lo que llevas hoy en Claude Code (a precio de la API)",
         },
-        "están las tres opciones en ☰ → Opciones",
+        "están las opciones en ☰ → Opciones",
         list(items),
     )
     antes = len(e.dialogos)
@@ -62,10 +72,15 @@ def pasos(e):
     e.verificar(not OPCIONES["guardar_pantallas"] and not archivo.exists(), "y borra lo que estaba guardado")
     panel.guardar_pantalla(forzar=True)
     e.verificar(not archivo.exists(), "ya no se guarda")
+    items["Mostrar arriba lo que llevas hoy en Claude Code (a precio de la API)"].set_active(False)
+    e.bombear(0.3)
+    e.verificar(not costo.boton.get_visible(), "la cifra de hoy se oculta desde ☰ → Opciones")
+    items["Mostrar arriba lo que llevas hoy en Claude Code (a precio de la API)"].set_active(True)
+    e.esperar(lambda: costo.boton.get_visible(), "y vuelve", 10)
     app.guardar()
     guardadas = leer_json(SESION, {})["ventana"]["opciones"]
     e.verificar(
-        guardadas == {"guardar_pantallas": False, "correr_comandos": False, "imagenes_remotas": True},
+        guardadas == {"guardar_pantallas": False, "correr_comandos": False, "imagenes_remotas": True, "costo_hoy": True},
         "las opciones quedan en la sesión",
         guardadas,
     )

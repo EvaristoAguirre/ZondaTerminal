@@ -45,6 +45,8 @@ def limpiar_entorno():
     if "CLAUDECODE" not in os.environ:
         return
     for clave in list(os.environ):
+        if clave == "CLAUDE_CONFIG_DIR":
+            continue  # es tu configuración (dónde guarda Claude sus datos), no de la sesión de afuera
         if clave == "CLAUDECODE" or clave.startswith(("CLAUDE_", "MCP_")) or clave == "ANTHROPIC_BASE_URL":
             del os.environ[clave]
 

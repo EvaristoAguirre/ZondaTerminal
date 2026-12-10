@@ -14,6 +14,7 @@ import shutil
 import subprocess
 import sys
 import time
+from datetime import UTC, datetime
 
 import pytest
 
@@ -171,9 +172,22 @@ def test_actualizaciones(tmp_path, monkeypatch):
     correr("actualizaciones.py", tmp_path, marca)
 
 
-def test_opciones(tmp_path):
+def test_opciones(tmp_path, monkeypatch):
     carpeta = tmp_path / "proyecto"
     carpeta.mkdir()
+    # Una carpeta de Claude Code de prueba, con una respuesta de hoy (nunca se leen tus conversaciones)
+    claude = tmp_path / "claude"
+    (claude / "projects" / "demo").mkdir(parents=True)
+    ahora = datetime.now(UTC).isoformat().replace("+00:00", "Z")
+    uso = {"input_tokens": 0, "output_tokens": 100_000, "cache_read_input_tokens": 1_000_000}
+    fila = {
+        "type": "assistant",
+        "requestId": "r1",
+        "timestamp": ahora,
+        "message": {"id": "m1", "model": "claude-opus-5-5", "usage": uso},
+    }
+    (claude / "projects" / "demo" / "s.jsonl").write_text(json.dumps(fila) + "\n" + json.dumps(fila) + "\n")
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(claude))
     configurar(
         tmp_path,
         [{"nombre": "uno", "ruta": str(carpeta), "paneles": ["echo corrio-$((40+2))"]}],
