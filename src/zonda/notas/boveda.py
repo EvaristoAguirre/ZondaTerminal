@@ -2,6 +2,7 @@
 
 import os
 import re
+import stat
 from urllib.parse import unquote
 
 from zonda.archivos import leer_texto
@@ -126,9 +127,12 @@ class Boveda:
                 rel = os.path.join(rel_dir, nombre)
                 if nombre.lower().endswith(".md"):
                     try:
-                        mtime = os.stat(os.path.join(raiz, nombre)).st_mtime
+                        info = os.stat(os.path.join(raiz, nombre))
                     except OSError:
                         continue
+                    if not stat.S_ISREG(info.st_mode):
+                        continue  # un enlace a /dev/zero o a una tubería: no es una nota y leerlo no termina
+                    mtime = info.st_mtime
                     previa = previas.get(rel)
                     notas[rel] = previa if previa and previa["mtime"] == mtime else self._leer(rel, mtime)
                 else:
@@ -137,7 +141,7 @@ class Boveda:
 
     def _leer(self, rel, mtime):
         try:
-            texto = leer_texto(self.ruta(rel))[:3_000_000]
+            texto = leer_texto(self.ruta(rel), tope=3_000_000)
         except OSError:
             texto = ""
         originales = frontmatter(lineas_md(texto[:20000]))[0]

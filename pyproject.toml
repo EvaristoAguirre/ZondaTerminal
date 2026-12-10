@@ -34,15 +34,21 @@ target-version = "py311"
 src = ["src", "tests"]
 
 [tool.ruff.lint]
-# E/W: estilo, F: errores (nombres sin definir, imports de más), B: bugs típicos, UP: Python moderno, I: orden de imports
-select = ["E", "W", "F", "B", "UP", "I"]
+# E/W: estilo, F: errores (nombres sin definir, imports de más), B: bugs típicos, UP: Python moderno, I: orden de imports,
+# S: seguridad (las reglas de bandit: shell=True, eval, contraseñas en el código, temporales inseguros…)
+select = ["E", "W", "F", "B", "UP", "I", "S"]
 ignore = [
+    "S603",   # subprocess sin shell: es lo que queremos (siempre con lista de argumentos)
+    "S607",   # "git", "claude"… por el PATH: son los programas del usuario
     "E402",   # gi.require_version() tiene que ir antes de importar de gi.repository
     "E731",   # lambdas con nombre: se usan como callbacks cortos de GTK
     "B008",   # llamadas en valores por defecto: usado a propósito en algunos widgets
 ]
 
 [tool.ruff.lint.per-file-ignores]
+# En las pruebas y las herramientas: assert, permisos de scripts de mentira y rutas en /tmp son a propósito
+"tests/**" = ["S101", "S103", "S108"]
+"herramientas/**" = ["S103", "S108"]
 # CSS, HTML y JS dentro de textos: partir sus líneas no aporta nada
 "src/zonda/ui/tema.py" = ["E501"]
 "src/zonda/notas/markdown.py" = ["E501"]

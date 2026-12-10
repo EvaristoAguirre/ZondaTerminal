@@ -114,8 +114,20 @@ def notify_codex_original():
     return valor if isinstance(valor, list) and valor and all(isinstance(x, str) for x in valor) else None
 
 
+def carpeta_pedidos():
+    """La carpeta vacía donde corren los pedidos de una sola vez («Explícame este commit», «Mensaje con el agente»).
+
+    No corren en el repo: un agente en modo no interactivo no pide que confíes en la carpeta, y cargaría su
+    configuración (.claude/settings.json, .gemini/…), cuyos hooks ejecutan comandos. En un repo ajeno, un clic
+    bastaría para correrlos. Todo lo que el agente necesita le llega por stdin."""
+    carpeta = Path(os.environ.get("XDG_CACHE_HOME") or HOME / ".cache") / "zonda" / "pedidos"
+    carpeta.mkdir(parents=True, exist_ok=True)
+    return carpeta
+
+
 def pedido_agente(agente, prompt):
-    """Un pedido de una sola vez, sin herramientas y sin guardar la conversación: (argv, texto que va por stdin)."""
+    """Un pedido de una sola vez, sin herramientas y sin guardar la conversación: (argv, texto que va por stdin).
+    Se corre en carpeta_pedidos()."""
     if agente == "codex":
         return [
             "codex",
@@ -131,7 +143,18 @@ def pedido_agente(agente, prompt):
         ], prompt
     if agente == "gemini":
         return ["gemini", "-m", "flash", "-o", "text", "-p", "Responde a lo de arriba."], prompt
-    return ["claude", "-p", "--model", "haiku", "--no-session-persistence", "--tools", "", "--strict-mcp-config"], prompt
+    return [
+        "claude",
+        "-p",
+        "--model",
+        "haiku",
+        "--no-session-persistence",
+        "--tools",
+        "",
+        "--strict-mcp-config",
+        "--setting-sources",
+        "user",  # solo tu configuración: nada de la carpeta donde esté
+    ], prompt
 
 
 def escribir_hooks():

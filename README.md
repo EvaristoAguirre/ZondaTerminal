@@ -2,6 +2,8 @@
 
 <img src="src/zonda/icono/zonda.svg" width="96" alt="El ícono de Zonda Terminal">
 
+[![Controles](https://github.com/NikozV/ZondaTerminal/actions/workflows/controles.yml/badge.svg?branch=develop)](https://github.com/NikozV/ZondaTerminal/actions/workflows/controles.yml)
+
 Tus proyectos, cada uno con sus terminales y su agente de código (Claude Code, Codex o Gemini CLI), en una sola
 ventana. La sesión se guarda sola: al volver a abrir, aunque hayas apagado la PC, cada proyecto vuelve con sus
 paneles, cada agente retoma su conversación y cada terminal vuelve a su carpeta con lo que tenía en pantalla.
@@ -26,6 +28,7 @@ cordillera.
   renombrar y mover arreglando los enlaces, buscar.
 - **Comandos personalizados**, como los de Terminator (y se traen los que tengas ahí): clic derecho en una
   terminal y se escriben solos, agrupados en submenús.
+- **Se actualiza**: avisa cuando hay una versión nueva en GitHub y la instala con un clic.
 - **Temas** Rústico y Brisa, y cuatro retro: Solaris (CDE), Fósforo, Ámbar y Turbo (DOS). Todos en claro y oscuro.
 
 El [manual de uso](src/zonda/manual/manual.md), con capturas, se abre en PDF desde la app: ☰ → **Manual de uso**
@@ -41,6 +44,11 @@ El [manual de uso](src/zonda/manual/manual.md), con capturas, se abre en PDF des
   sudo apt install python3-gi gir1.2-gtk-3.0 gir1.2-vte-2.91 gir1.2-webkit2-4.1
   ```
 
+- Cualquier escritorio: GNOME (Ubuntu), KDE Plasma (Kubuntu), XFCE (Xubuntu)… Zonda es una app GTK, pero no
+  necesita un escritorio GTK: en KDE se ve con su tema GTK (Breeze). Los temas de Zonda se ven igual en todos.
+  Está probada en Ubuntu con GNOME.
+- Para los avisos del escritorio, `notify-send` (paquete `libnotify-bin`, que en Kubuntu a veces no viene). Sin él
+  Zonda anda igual, solo que sin esos avisos.
 - Opcional: [Claude Code](https://claude.com/claude-code), [Codex CLI](https://developers.openai.com/codex/cli) o
   [Gemini CLI](https://geminicli.com). Si eliges uno que no está instalado, Zonda te dice cómo instalarlo.
 
@@ -112,6 +120,7 @@ La lógica (git, agentes, notas) no depende de la interfaz, así se prueba sola.
 ```bash
 python3 -m venv --system-site-packages .venv      # --system-site-packages: usa el GTK del sistema
 .venv/bin/pip install ruff pytest
+git config core.hooksPath .githooks               # el control antes de cada push (una vez por clon)
 bin/zonda                                          # corre la app desde el repo
 ```
 
@@ -152,12 +161,29 @@ molesta a la Zonda que tengas abierta.
 Estilo:
 
 ```bash
-.venv/bin/ruff check src tests
-.venv/bin/ruff format src tests
+.venv/bin/ruff check src tests herramientas
+.venv/bin/ruff format src tests herramientas
 ```
 
+Antes de cada push corre [`.githooks/pre-push`](.githooks/pre-push) (si no sale bien, el push no sale):
+
+1. [gitleaks](https://github.com/gitleaks/gitleaks) revisa que los commits que subes no tengan claves, tokens ni
+   contraseñas.
+2. ruff revisa el estilo y los errores típicos, incluidas sus reglas de seguridad (`S`, las de bandit).
+3. Las pruebas unitarias. Con `ZONDA_PREPUSH_COMPLETO=1 git push`, todas.
+
+En GitHub, [los mismos controles](.github/workflows/controles.yml) corren en cada push a `main` o `develop`. Las
+pruebas de la app de verdad (`tests/integracion`) corren en tu máquina: `ZONDA_PREPUSH_COMPLETO=1 git push`.
+
 Commits con [Conventional Commits](https://www.conventionalcommits.org/es/) en español (`feat:`, `fix:`,
-`refactor:`…), cada cambio en su rama `feature/…` y fusionado en `main`.
+`refactor:`…).
+
+Ramas:
+
+- **`develop`** es donde se trabaja. Cada cambio va en su rama `feature/…` (o `fix/…`), que sale de `develop` y
+  vuelve a ella con `git merge --no-ff`.
+- **`main`** es siempre la última versión publicada. Cuando `develop` está bien, se fusiona en `main` y se marca
+  con un tag de versión (`vX.Y.Z`, que es el `__version__` de `src/zonda/__init__.py`).
 
 ## Licencia
 

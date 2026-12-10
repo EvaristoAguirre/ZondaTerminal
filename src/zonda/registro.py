@@ -7,7 +7,7 @@ Cada módulo usa su propio logger: logging.getLogger(__name__).
 import logging
 from logging.handlers import RotatingFileHandler
 
-from zonda.config import DIR
+from zonda.config import DIR, carpeta_privada
 
 _ESTADO = {"listo": False}
 
@@ -19,7 +19,7 @@ def preparar(nivel=logging.INFO):
     raiz = logging.getLogger("zonda")
     raiz.setLevel(nivel)
     try:
-        DIR.mkdir(parents=True, exist_ok=True)
+        carpeta_privada(DIR)
         manejador = RotatingFileHandler(DIR / "zonda.log", maxBytes=1_000_000, backupCount=2, encoding="utf-8")
     except OSError:
         return

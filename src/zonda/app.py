@@ -11,7 +11,7 @@ from pathlib import Path
 
 import gi
 
-from zonda import ICONO, ID_APP, NOMBRE
+from zonda import ICONO, ID_APP, NOMBRE, enlaces
 from zonda.agentes import AGENTE, AGENTES, escribir_hooks, escribir_hooks_gemini, nombre_agente, ruta_agente
 from zonda.colores import MODO, TEMA, TEMAS, tono_css
 from zonda.config import (
@@ -22,6 +22,7 @@ from zonda.config import (
     PROYECTOS,
     SESION,
     TAREAS,
+    carpeta_privada,
     escribir_json,
     leer_json,
     sugerir_preparacion,
@@ -29,6 +30,7 @@ from zonda.config import (
 from zonda.git import ErrorGit, git, git_ok
 from zonda.sistema import entorno_interactivo, escribir_autoarranque, limpiar_entorno
 from zonda.textos import bonita, plural
+from zonda.ui.actualizacion import Actualizaciones
 from zonda.ui.explorador import Explorador
 from zonda.ui.gtk import Gdk, Gio, GLib, Gtk, Vte
 from zonda.ui.iconos import precargar_iconos
@@ -104,7 +106,7 @@ class Zonda(Gtk.Application):
         if self.win:
             self.win.present()
             return
-        DIR.mkdir(parents=True, exist_ok=True)
+        carpeta_privada(DIR)
         escribir_hooks()
         escribir_hooks_gemini()
         precargar_iconos()
@@ -154,6 +156,7 @@ class Zonda(Gtk.Application):
 
         GLib.timeout_add(1000, self._cada_segundo)
         GLib.timeout_add_seconds(3, self._autoguardar)
+        self.actualizaciones.empezar()
         # Al apagar o cerrar sesión llega SIGTERM/SIGHUP: se guarda todo antes de salir.
         try:
             gi.require_version("GLibUnix", "2.0")
@@ -262,7 +265,12 @@ class Zonda(Gtk.Application):
         self.principal.pack2(self.notas.caja, True, False)
         self.division.pack2(self.principal, True, False)
         self.division.set_position(max(190, ventana.get("barra", 240)))
-        win.add(self.division)
+        # Arriba de todo, el aviso de versión nueva (oculto hasta que haya una)
+        self.actualizaciones = Actualizaciones(self)
+        todo = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        todo.pack_start(self.actualizaciones.barra, False, False, 0)
+        todo.pack_start(self.division, True, True, 0)
+        win.add(todo)
         self.explorador_al_inicio = bool(datos.get("visible"))
 
     def _menu_principal(self):
@@ -311,6 +319,8 @@ class Zonda(Gtk.Application):
                 for c, i in self.items_agente.items()
             ],
         )
+        buscar_version = Gtk.MenuItem(label="Buscar actualizaciones")
+        buscar_version.connect("activate", lambda *_: self.actualizaciones.buscar(a_mano=True))
         manual = Gtk.MenuItem(label="Manual de uso   (F1)")
         manual.connect("activate", lambda *_: self.abrir_manual())
         acerca = Gtk.MenuItem(label=f"Acerca de {NOMBRE}")
@@ -327,6 +337,7 @@ class Zonda(Gtk.Application):
             carpeta,
             Gtk.SeparatorMenuItem(),
             manual,
+            buscar_version,
             acerca,
         ):
             menu.append(item)
@@ -745,7 +756,7 @@ class Zonda(Gtk.Application):
         ruta.mkdir(parents=True, exist_ok=True)
         if copiar_env:
             for archivo in Path(padre.ruta).glob(".env*"):
-                if archivo.is_file() and not (ruta / archivo.name).exists():
+                if archivo.is_file() and not archivo.is_symlink() and not (ruta / archivo.name).exists():
                     shutil.copy2(archivo, ruta / archivo.name)
         t = Proyecto(
             self,
@@ -1151,6 +1162,29 @@ class Zonda(Gtk.Application):
         d.run()
         d.destroy()
 
+    def abrir_enlace(self, uri, tiempo=None):
+        """Abre un enlace que viene de afuera (una nota, la terminal). Las páginas web, los correos y los archivos que
+        solo se miran se abren directo; lo demás puede ejecutar un programa, así que primero se pregunta; y el código
+        en una URL (javascript:…) no se abre. Devuelve si se abrió."""
+        que = enlaces.que_hacer(uri)
+        if que == "nada":
+            log.warning("enlace con código, no se abre: %.80s", uri)
+            return False
+        if que == "preguntar" and not self.confirmar(
+            "¿Abrir este enlace?",
+            f"{enlaces.limpiar(uri)}\n\nNo es una página web: se abre con el programa que tenga asignado tu sistema, "
+            "y eso puede ejecutar algo. Ábrelo solo si sabes qué es.",
+            "Abrir",
+            destructivo=False,
+        ):
+            return False
+        try:
+            Gtk.show_uri_on_window(self.win, enlaces.limpiar(uri), tiempo or Gtk.get_current_event_time())
+        except GLib.Error as e:
+            self.aviso("No se pudo abrir", f"{uri}\n\n{e.message}")
+            return False
+        return True
+
     def confirmar(self, titulo, detalle, accion, destructivo=True):
         d = Gtk.MessageDialog(
             transient_for=self.win, modal=True, message_type=Gtk.MessageType.QUESTION, buttons=Gtk.ButtonsType.NONE, text=titulo
@@ -1218,6 +1252,13 @@ class Zonda(Gtk.Application):
         if self.saliendo:
             return False
         self.segundos += 1
+        try:
+            self._revisar_estados()
+        except Exception:  # si algo falla, que no se detenga: de este reloj dependen los estados y git
+            log.exception("error al revisar los estados")
+        return True
+
+    def _revisar_estados(self):
         for p in self.todos():
             cambio = False
             for panel in p.paneles:
@@ -1250,7 +1291,6 @@ class Zonda(Gtk.Application):
             self._fetch_automatico()
         self.notas.tic(self.segundos)
         self._sincronizar_proyectos()
-        return True
 
     def salir(self):
         if self.saliendo:

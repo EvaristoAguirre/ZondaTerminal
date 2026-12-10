@@ -24,6 +24,7 @@ Zonda Terminal junta en una sola ventana tus proyectos, cada uno con sus termina
 - [Apariencia](#apariencia)
 - [Atajos de teclado](#atajos-de-teclado)
 - [Dónde están tus datos](#dónde-están-tus-datos)
+- [Actualizaciones](#actualizaciones)
 - [Acerca de y problemas](#acerca-de-y-problemas)
 
 ## Primeros pasos
@@ -346,6 +347,21 @@ Desde una terminal, el comando `zt` maneja los mismos proyectos que la ventana.
 
 > [!info] Antes se llamaba Orquesta
 > Si usabas Orquesta, la primera vez que abres Zonda Terminal se pasan solos tus proyectos, sesiones y conversaciones (desde `~/.config/orquesta`). Si Orquesta sigue abierta, Zonda te pide que la cierres primero.
+
+## Actualizaciones
+
+Zonda se fija sola si hay una versión nueva: al rato de abrirla y después cada 6 horas. Si la hay, aparece una barra arriba de la ventana que te pregunta si la instalas.
+
+![El aviso de versión nueva](img/actualizacion.png)
+
+- **Instalar** la baja y la instala. Se usa al reiniciar: la barra ofrece entonces **Reiniciar ahora**, que guarda todo, cierra Zonda y la vuelve a abrir como estaba. Los agentes retoman su conversación, pero lo que esté corriendo en una terminal se corta, así que primero te pregunta.
+- **Ver qué cambió** abre en GitHub los cambios entre tu versión y la nueva.
+- **×** la cierra hasta la próxima vez que abras Zonda.
+
+Si la ventana no está a la vista, además llega un aviso del escritorio. Para buscar en el momento: ☰ → **Buscar actualizaciones**.
+
+> [!info] Qué consulta
+> Solo le pregunta a GitHub qué versiones hay (los tags del repositorio de Zonda). No manda nada tuyo ni necesita una cuenta.
 
 ## Acerca de y problemas
 

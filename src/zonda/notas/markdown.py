@@ -6,6 +6,7 @@ from pathlib import Path
 from urllib.parse import unquote, urlencode
 
 from zonda.archivos import leer_texto
+from zonda.enlaces import es_codigo, limpiar
 from zonda.notas.texto import (
     ATRIBUTOS,
     CALLOUTS,
@@ -402,8 +403,8 @@ class Markdown:
                 valor = self._href(valor)
             elif clave == "src":
                 valor = self._src(valor)
-            elif clave == "style" and re.search(r"expression|javascript|url\(", valor, re.I):
-                continue
+            elif clave == "style" and re.search(r"expression|javascript|url\(|position", limpiar(valor), re.I):
+                continue  # sin position: un enlace no puede taparte la nota entera
             partes.append(f' {clave}="{_attr(valor)}"')
         return f"<{nombre}{''.join(partes)}>"
 
@@ -477,6 +478,7 @@ class Markdown:
         return None
 
     def _src(self, url):
+        url = limpiar(url)
         if re.match(r"^(https?:|data:image/)", url, re.I):
             return url
         if re.match(r"^[a-z][a-z0-9+.-]*:", url, re.I) and not url.lower().startswith("file:"):
@@ -488,7 +490,8 @@ class Markdown:
         return Path(self.b.raiz, adjunto).as_uri() if adjunto else url
 
     def _href(self, url):
-        if re.match(r"^\s*(javascript|vbscript|data):", url, re.I):
+        url = limpiar(url)  # como lo leería el navegador: "\x01javascript:" o "java\nscript:" no se escapan
+        if es_codigo(url):
             return "#"
         if re.match(r"^[a-z][a-z0-9+.-]*:", url, re.I) or url.startswith("#"):
             return url
@@ -502,6 +505,20 @@ class Markdown:
         destino = unquote(url.split("#")[0])
         nota = self.b.i.resolver(destino, self.rel) or self.b.i.resolver(os.path.basename(destino), self.rel)
         return "orq:nota?" + urlencode({"r": nota, "a": ancla}) if nota else url
+
+
+def politica_nota(nonce):
+    """La política de seguridad (CSP) de la página de una nota. Corren solo nuestros scripts (los que llevan el
+    nonce de esta página) y las bibliotecas locales (Prism, Mermaid); nada se conecta a ningún lado, y un
+    javascript: que se haya colado no corre. Las imágenes pueden ser locales o de la web, como en Obsidian."""
+    return (
+        "default-src 'none'; "
+        f"script-src 'nonce-{nonce}' file:; "
+        "style-src 'unsafe-inline' file:; "
+        "img-src file: data: https: http:; "
+        "font-src file: data:; "
+        "connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"
+    )
 
 
 CSS_NOTA = """

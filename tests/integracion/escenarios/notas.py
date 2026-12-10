@@ -77,6 +77,31 @@ def pasos(e):
     )
     n.buscar.set_text("")
 
+    e.seccion("Una nota no puede ejecutar nada ni salir del vault")
+    abrir("Inicio.md", "Inicio")
+    js("document.title='nota'; 1")
+    # Lo que haría un enlace colado: javascript: al hacer clic. La política de la página (CSP) no lo deja correr.
+    js(
+        "var a=document.createElement('a'); a.href='javascript:document.title=\"PWN\"'; a.textContent='x';"
+        "document.body.appendChild(a); a.click(); 1"
+    )
+    e.bombear(0.5)
+    e.verificar(js("document.title") == "nota", "un javascript: no corre")
+    js("var s=document.createElement('script'); s.textContent='document.title=\"PWN2\"'; document.body.appendChild(s); 1")
+    e.bombear(0.3)
+    e.verificar(js("document.title") == "nota", "un script colado tampoco")
+    uri = "file://" + os.path.join(VAULT, "Diario.md")
+    js(f"window.leido='?'; fetch('{uri}').then(r=>r.text()).then(t=>window.leido='LEYÓ', e=>window.leido='no'); 1")
+    e.esperar(lambda: js("window.leido") != "?", "responde el fetch", 5)
+    e.verificar(js("window.leido") == "no", "ni puede leer archivos", js("window.leido"))
+    fuera = os.path.join(os.path.dirname(VAULT), "fuera.md")
+    with open(fuera, "w") as f:
+        f.write("- [ ] no es del vault\n")
+    n.seguir_enlace("orq:tarea?r=../fuera.md&l=0")
+    e.bombear(0.3)
+    with open(fuera) as f:
+        e.verificar(f.read() == "- [ ] no es del vault\n", "un enlace con ../ no toca archivos de afuera")
+
     e.seccion("Editar y guardar solo")
     abrir("Lista.md", "Lista")
     n.poner_edicion(True)
