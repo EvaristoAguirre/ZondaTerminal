@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from datetime import UTC
 from pathlib import Path
 
 AQUI = Path(__file__).resolve().parent
@@ -272,6 +273,32 @@ def armar_mundo(base):
             indent=2,
         )
     )
+    # Conversaciones de Claude Code de hoy (de mentira), para la cifra «Hoy US$ …» de arriba
+    from datetime import datetime
+
+    ahora = datetime.now(UTC).isoformat().replace("+00:00", "Z")
+    conversacion = casa / ".claude" / "projects" / "-home-ana-proyectos-tienda-web"
+    conversacion.mkdir(parents=True)
+    filas = []
+    for i, (modelo, salida, leida, escrita) in enumerate(
+        [("claude-opus-5-5", 38_000, 2_400_000, 160_000)] * 6 + [("claude-sonnet-5-5", 12_000, 900_000, 40_000)] * 4
+    ):
+        uso = {
+            "input_tokens": 40,
+            "output_tokens": salida,
+            "cache_read_input_tokens": leida,
+            "cache_creation_input_tokens": escrita,
+            "cache_creation": {"ephemeral_5m_input_tokens": 0, "ephemeral_1h_input_tokens": escrita},
+        }
+        filas.append(
+            {
+                "type": "assistant",
+                "requestId": f"r{i}",
+                "timestamp": ahora,
+                "message": {"id": f"m{i}", "model": modelo, "usage": uso},
+            }
+        )
+    (conversacion / "demo.jsonl").write_text("".join(json.dumps(f) + "\n" for f in filas))
     return casa, cfg, tareas
 
 
@@ -570,6 +597,18 @@ def escenas():
         foto_ventana(acerca.d, "acerca.png")
         acerca.d.destroy()
 
+        print("— lo de hoy en Claude Code", flush=True)
+        esperar(lambda: app.costo.boton.get_visible(), "la cifra de hoy")
+        app.costo.boton.set_active(True)
+        bombear(0.8)
+        pop = app.costo.boton.get_popover()
+        x, y = pop.translate_coordinates(app.win, 0, 0)
+        a = pop.get_allocation()
+        bx, _ = app.costo.boton.translate_coordinates(app.win, 0, 0)
+        izquierda = max(0, min(x, bx) - 20)
+        foto("costo-hoy.png", recorte=(izquierda, 0, max(x + a.width, bx + 200) - izquierda + 20, y + a.height + 20))
+        app.costo.boton.set_active(False)
+
         print("— actualizaciones", flush=True)
         from zonda import __version__, actualizar
 
@@ -633,6 +672,7 @@ def main():
             XDG_CACHE_HOME=str(casa / ".cache"),
             XDG_DATA_HOME=str(casa / ".local/share"),
             ZONDA_DIR=str(cfg),
+            CLAUDE_CONFIG_DIR=str(casa / ".claude"),
             ZONDA_TAREAS=str(tareas),
             ZONDA_BROADWAYD_PID=str(broadway.pid),  # la app lo cierra antes de irse: ver pantalla.py
             PATH=f"{AQUI / 'agentes'}:/usr/local/bin:/usr/bin:/bin",
