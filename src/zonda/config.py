@@ -81,4 +81,5 @@ OPCIONES = {
     "guardar_pantallas": True,  # guardar lo que muestra cada terminal, para verlo al volver a abrir
     "correr_comandos": True,  # al abrir, volver a correr los comandos de los paneles (npm run dev…)
     "imagenes_remotas": True,  # en las notas, cargar las imágenes de internet (como Obsidian)
+    "costo_hoy": True,  # arriba, lo que llevas hoy en Claude Code a precio de la API
 }

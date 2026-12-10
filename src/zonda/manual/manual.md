@@ -51,6 +51,10 @@ Listo: el proyecto aparece en la lista con sus paneles abiertos. No hay nada que
 
 **La barra de arriba.** Los dos botones de la izquierda muestran u ocultan el **explorador** de archivos y git y el **Vault** de notas. A la derecha están el botón de modo claro u oscuro (☀) y el menú ☰.
 
+**Lo que llevas hoy en Claude Code.** Si usas Claude Code, arriba a la derecha aparece **Hoy US$ …**: lo que sumarían hoy tus conversaciones (las de Zonda y las de afuera) a precio de la API. Un clic muestra el detalle por modelo. Si usas un plan de Claude, no es lo que pagas, pero sirve para ver cuánto lo usaste. Sale de lo que Claude Code guarda en tu PC (no se consulta nada en internet) y se oculta en ☰ → **Opciones**.
+
+![Lo de hoy en Claude Code, con su detalle](img/costo-hoy.png)
+
 **La barra del proyecto**, de izquierda a derecha:
 
 | Botón | Qué hace |
@@ -113,6 +117,7 @@ Zonda trabaja con tres agentes de código:
 - **Si no está instalado,** Zonda te dice cómo instalarlo.
 - **Al reabrir,** cada panel de agente retoma su conversación donde quedó.
 - **Lo que hace cada agente:** Zonda lo sabe (trabajando, terminó, te pide permiso) y te lo muestra en la lista y en el panel.
+- **Cuánto contexto lleva:** junto a la lupa del panel, un anillo que se va llenando, como en Claude desktop. Pasa a amarillo desde el 70 % y a rojo desde el 90 %, cuando el agente está por resumir la conversación para seguir. Con el mouse encima ves el detalle: los tokens que usa de su ventana y, en Claude, cuánto lleva la conversación a precio de la API. Lo muestran Claude Code y Codex; Gemini no informa su contexto.
 
 ## Los avisos
 
@@ -307,6 +312,7 @@ En ☰ → **Opciones**:
 
 - **Guardar lo que muestra cada terminal.** Al volver a abrir, cada terminal muestra lo último que tenía. Se guarda solo para ti (nadie más en la PC puede leerlo), pero si por la pantalla pasó una clave o un token, queda guardado. Si prefieres que no, apágala: también se borra lo que ya estaba guardado.
 - **Al abrir, volver a correr los comandos de los paneles.** Los paneles de comando (como `npm run dev`) vuelven a correr solos al abrir Zonda o un proyecto. Si la apagas, muestran el comando y esperan a que pulses Enter: así nada corre sin que lo veas, por ejemplo después de un `git pull` o al iniciar sesión.
+- **Mostrar arriba lo que llevas hoy en Claude Code.** La cifra «Hoy US$ …» (ver [La ventana](#la-ventana)).
 - **Cargar las imágenes de internet en las notas.** Como en Obsidian. Si la apagas, en lugar de cada imagen queda un enlace para verla: así el autor de una nota no se entera de que la abriste.
 
 ## Atajos de teclado

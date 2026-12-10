@@ -673,7 +673,8 @@ class Proyecto:
     def olvidar_archivos(self):
         """Borra la pantalla guardada y los eventos de sus paneles."""
         for datos in self.guardados + [p.a_dict() for p in self.paneles]:
-            for archivo in (SCROLL / f"{datos.get('id')}.txt", EVENTOS / f"{datos.get('id')}.json"):
+            ident = datos.get("id")
+            for archivo in (SCROLL / f"{ident}.txt", EVENTOS / f"{ident}.json", EVENTOS / f"{ident}.contexto.json"):
                 archivo.unlink(missing_ok=True)
 
     def agregar_panel(self, cmd, orientacion="h", junto_a=None, **extra):
@@ -723,7 +724,7 @@ class Proyecto:
         if self.zoom is panel:
             self.zoom = None
         panel.destruir()
-        for archivo in (SCROLL / f"{panel.id}.txt", EVENTOS / f"{panel.id}.json"):
+        for archivo in (SCROLL / f"{panel.id}.txt", EVENTOS / f"{panel.id}.json", EVENTOS / f"{panel.id}.contexto.json"):
             archivo.unlink(missing_ok=True)
         if not self.paneles:
             self.guardados = []
