@@ -23,8 +23,9 @@ class AccionesGit:
         return git_ok(self.raiz(), "rev-parse", "--abbrev-ref", "HEAD") or "HEAD"
 
     def info(self, ref):
-        ref = git_ok(self.raiz(), "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}") or ref
-        partes = (git_ok(self.raiz(), "show", "-s", "--format=%H%x1f%h%x1f%s%x1f%P%x1fFIN", ref) or "").split("\x1f")
+        ref = git_ok(self.raiz(), "rev-parse", "--verify", "--quiet", "--end-of-options", f"{ref}^{{commit}}") or ref
+        formato = "--format=%H%x1f%h%x1f%s%x1f%P%x1fFIN"
+        partes = (git_ok(self.raiz(), "show", "-s", formato, "--end-of-options", ref) or "").split("\x1f")
         if len(partes) < 5:
             return None
         return {"hash": partes[0], "corto": partes[1], "asunto": partes[2], "padres": partes[3].split()}
@@ -73,11 +74,11 @@ class AccionesGit:
             actual = self.actual()
             base = actual if rama != actual else rama_principal(raiz)
             if base and base != rama and git_ok(raiz, "merge-base", base, rama):
-                commits = git_ok(raiz, "log", "--no-merges", "--format=%h %s", f"{base}..{rama}") or ""
-                cambios = salida_de(["git", "-C", raiz, "diff", "--stat", "--patch", f"{base}...{rama}"])
+                commits = git_ok(raiz, "log", "--no-merges", "--format=%h %s", "--end-of-options", f"{base}..{rama}") or ""
+                cambios = salida_de(["git", "-C", raiz, "diff", "--stat", "--patch", "--end-of-options", f"{base}...{rama}"])
                 que = f"la rama «{rama}» (lo que tiene que «{base}» no tiene)"
             else:
-                commits = git_ok(raiz, "log", "--no-merges", "-n", "20", "--format=%h %s", rama) or ""
+                commits = git_ok(raiz, "log", "--no-merges", "-n", "20", "--format=%h %s", "--end-of-options", rama) or ""
                 cambios = ""
                 que = f"la rama «{rama}» (sus últimos commits)"
             contenido = f"Commits:\n{commits or '(ninguno)'}\n\nCambios:\n{cambios[:60000] or '(sin diferencias)'}"
@@ -490,7 +491,18 @@ class AccionesGit:
             return self.app.aviso("Esa rama es de una tarea", f"La usa la tarea «{tarea.nombre}». Bórrala con «Borrar tarea».")
         # Con --branches, --exclude va sin "refs/heads/" (si no, la propia rama cuenta como "otra rama")
         solo_aca = int(
-            git_ok(raiz, "rev-list", "--count", rama, "--not", f"--exclude={rama}", "--branches", "--remotes", "--tags") or 0
+            git_ok(
+                raiz,
+                "rev-list",
+                "--count",
+                f"refs/heads/{rama}",
+                "--not",
+                f"--exclude={rama}",
+                "--branches",
+                "--remotes",
+                "--tags",
+            )
+            or 0
         )
         if solo_aca:
             ok = self.app.confirmar(

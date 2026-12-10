@@ -65,3 +65,12 @@ def sugerir_preparacion(ruta):
         if (Path(ruta) / archivo).exists():
             return cmd
     return ""
+
+
+def carpeta_privada(carpeta):
+    """Crea la carpeta (si hace falta) y la deja solo para ti (0700): ahí quedan tus sesiones y lo último que mostró
+    cada terminal, que puede incluir claves o tokens que pasaron por la pantalla."""
+    carpeta = Path(carpeta)
+    carpeta.mkdir(mode=0o700, parents=True, exist_ok=True)
+    os.chmod(carpeta, 0o700)
+    return carpeta

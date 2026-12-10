@@ -22,6 +22,7 @@ from zonda.agentes import (
 )
 from zonda.colores import colores_terminal
 from zonda.config import DIR, EVENTOS, GEMINI_SETTINGS, HOME, HOOKS, LINEAS_GUARDADAS, SCROLL, leer_json
+from zonda.hooks import evento_valido
 from zonda.sistema import SHELL, procesos_de_sesion
 from zonda.textos import URL, bonita, plural
 from zonda.ui.comandos import menu_comandos
@@ -436,7 +437,9 @@ class Panel:
         if mtime == self.mtime_evento:
             return False
         self.mtime_evento = mtime
-        info = leer_json(archivo, {})
+        info = evento_valido(leer_json(archivo, {}))
+        if info is None:
+            return False
         if info.get("agente", "claude") != self.agente:
             return False  # lo dejó otro agente que corrió en este panel
         if info.get("session_id"):

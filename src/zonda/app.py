@@ -22,6 +22,7 @@ from zonda.config import (
     PROYECTOS,
     SESION,
     TAREAS,
+    carpeta_privada,
     escribir_json,
     leer_json,
     sugerir_preparacion,
@@ -104,7 +105,7 @@ class Zonda(Gtk.Application):
         if self.win:
             self.win.present()
             return
-        DIR.mkdir(parents=True, exist_ok=True)
+        carpeta_privada(DIR)
         escribir_hooks()
         escribir_hooks_gemini()
         precargar_iconos()
@@ -745,7 +746,7 @@ class Zonda(Gtk.Application):
         ruta.mkdir(parents=True, exist_ok=True)
         if copiar_env:
             for archivo in Path(padre.ruta).glob(".env*"):
-                if archivo.is_file() and not (ruta / archivo.name).exists():
+                if archivo.is_file() and not archivo.is_symlink() and not (ruta / archivo.name).exists():
                     shutil.copy2(archivo, ruta / archivo.name)
         t = Proyecto(
             self,
@@ -1241,6 +1242,13 @@ class Zonda(Gtk.Application):
         if self.saliendo:
             return False
         self.segundos += 1
+        try:
+            self._revisar_estados()
+        except Exception:  # si algo falla, que no se detenga: de este reloj dependen los estados y git
+            log.exception("error al revisar los estados")
+        return True
+
+    def _revisar_estados(self):
         for p in self.todos():
             cambio = False
             for panel in p.paneles:
@@ -1273,7 +1281,6 @@ class Zonda(Gtk.Application):
             self._fetch_automatico()
         self.notas.tic(self.segundos)
         self._sincronizar_proyectos()
-        return True
 
     def salir(self):
         if self.saliendo:
