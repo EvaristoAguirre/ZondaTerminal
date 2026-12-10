@@ -43,6 +43,11 @@ El [manual de uso](src/zonda/manual/manual.md), con capturas, se abre en PDF des
   sudo apt install python3-gi gir1.2-gtk-3.0 gir1.2-vte-2.91 gir1.2-webkit2-4.1
   ```
 
+- Cualquier escritorio: GNOME (Ubuntu), KDE Plasma (Kubuntu), XFCE (Xubuntu)… Zonda es una app GTK, pero no
+  necesita un escritorio GTK: en KDE se ve con su tema GTK (Breeze). Los temas de Zonda se ven igual en todos.
+  Está probada en Ubuntu con GNOME.
+- Para los avisos del escritorio, `notify-send` (paquete `libnotify-bin`, que en Kubuntu a veces no viene). Sin él
+  Zonda anda igual, solo que sin esos avisos.
 - Opcional: [Claude Code](https://claude.com/claude-code), [Codex CLI](https://developers.openai.com/codex/cli) o
   [Gemini CLI](https://geminicli.com). Si eliges uno que no está instalado, Zonda te dice cómo instalarlo.
 
