@@ -9,6 +9,7 @@ import sys
 import time
 
 from zonda.config import EVENTOS, carpeta_privada
+from zonda.contexto import desde_estado, final_de, statusline_propia, ultimo_uso_claude
 
 log = logging.getLogger(__name__)
 
@@ -18,11 +19,43 @@ log = logging.getLogger(__name__)
 #   zonda --hook            Claude Code (hooks, JSON por stdin)
 #   zonda --hook gemini     Gemini CLI (hooks, JSON por stdin; espera JSON en la salida)
 #   zonda --hook codex JSON Codex (notify: el JSON llega como último argumento)
+#   zonda --hook estado     la barra de estado de Claude Code: anota su contexto y muestra tu barra, si tenías
 # ---------------------------------------------------------------------------
+
+
+def modo_estado():
+    """Claude Code llama a su barra de estado (statusLine) cada vez que cambia algo, con el tamaño de su ventana de
+    contexto y cuánto usa. Se anota para el anillo del panel y se devuelve lo que imprima tu propia barra."""
+    crudo = sys.stdin.read()
+    try:
+        panel = os.environ.get("ZONDA_PANE", "")
+        datos = json.loads(crudo or "{}")
+        info = desde_estado(datos)
+        transcript = datos.get("transcript_path") if isinstance(datos, dict) else None
+        if info and not info["usados"] and isinstance(transcript, str) and os.path.isfile(transcript):
+            # Al retomar una conversación, Claude Code no informa el uso hasta el próximo mensaje: sale del último
+            info["usados"] = ultimo_uso_claude(final_de(transcript))
+            info["porcentaje"] = min(100.0, 100 * info["usados"] / info["ventana"])
+        if info and re.fullmatch(r"[0-9a-f]{8,32}", panel):
+            carpeta_privada(EVENTOS)
+            tmp = EVENTOS / f".{panel}.contexto.tmp"
+            tmp.write_text(json.dumps(info))
+            tmp.replace(EVENTOS / f"{panel}.contexto.json")
+    except Exception:  # nunca puede cortar al agente
+        log.exception("barra de estado")
+    propia = statusline_propia()
+    if propia:
+        try:  # tu comando, como lo correría Claude Code: por el shell y con la misma entrada
+            r = subprocess.run(propia["command"], shell=True, input=crudo, capture_output=True, text=True, timeout=5)  # noqa: S602
+            sys.stdout.write(r.stdout)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
 
 
 def modo_hook():
     agente = sys.argv[2] if len(sys.argv) > 2 else "claude"
+    if agente == "estado":
+        return modo_estado()
     try:
         panel = os.environ.get("ZONDA_PANE", "")
         if not re.fullmatch(r"[0-9a-f]{8,32}", panel):

@@ -28,6 +28,7 @@ cordillera.
   renombrar y mover arreglando los enlaces, buscar.
 - **Comandos personalizados**, como los de Terminator (y se traen los que tengas ahí): clic derecho en una
   terminal y se escriben solos, agrupados en submenús.
+- **El contexto de cada agente**, en un anillo junto a la lupa del panel, como en Claude desktop.
 - **Se actualiza**: avisa cuando hay una versión nueva en GitHub y la instala con un clic.
 - **Temas** Rústico y Brisa, y cuatro retro: Solaris (CDE), Fósforo, Ámbar y Turbo (DOS). Todos en claro y oscuro.
 

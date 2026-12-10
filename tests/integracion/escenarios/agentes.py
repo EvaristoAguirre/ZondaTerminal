@@ -109,6 +109,21 @@ def pasos(e):
         e.esperar(lambda esperado=esperado: c.estado == esperado, f"evento {evento} → {esperado}")
     e.verificar(c.sesion_agente == "s-1", "guarda la sesión para retomarla")
 
+    e.seccion("El anillo del contexto, junto a la lupa")
+    e.verificar(not c.anillo.get_visible(), "sin datos, no hay anillo")
+    contexto = config.EVENTOS / f"{c.id}.contexto.json"  # lo escribe la barra de estado de Claude (zonda --hook estado)
+    contexto.write_text(json.dumps({"porcentaje": 42.0, "usados": 420000, "ventana": 1000000, "costo": 3.2, "modelo": "Opus"}))
+    e.esperar(lambda: c.anillo.get_visible(), "aparece el anillo")
+    detalle = c.anillo.get_tooltip_text() or ""
+    e.verificar("42 %" in detalle and "420 mil de 1 millón" in detalle and "US$ 3,20" in detalle, "y su detalle", detalle)
+    e.verificar(c.anillo.get_allocated_width() > 0, "se dibuja en la cabecera")
+    hijos = c.cabecera.get_children()
+    e.verificar(hijos.index(c.anillo) + 1 == hijos.index(c.lupa), "justo antes de la lupa")
+    contexto.write_text(json.dumps({"porcentaje": 93.0, "usados": 930000, "ventana": 1000000}))
+    e.esperar(lambda: "Casi lleno" in (c.anillo.get_tooltip_text() or ""), "casi lleno: lo avisa")
+    contexto.write_text("[roto")
+    e.esperar(lambda: not c.anillo.get_visible(), "un archivo roto lo oculta, sin errores")
+
     e.seccion("Un agente que no está instalado")
     original = modulo_proyecto.ruta_agente
     modulo_proyecto.ruta_agente = lambda clave, refrescar=False: None if clave == "codex" else original(clave, refrescar)

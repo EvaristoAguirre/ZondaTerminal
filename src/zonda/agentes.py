@@ -10,6 +10,7 @@ from pathlib import Path
 
 from zonda import config
 from zonda.config import GEMINI_SETTINGS, HOME, HOOKS, escribir_json, leer_json
+from zonda.contexto import statusline_propia
 from zonda.sistema import entorno_interactivo
 
 log = logging.getLogger(__name__)
@@ -166,7 +167,11 @@ def escribir_hooks():
         if evento == "PostToolUse":
             entrada["matcher"] = "*"
         hooks[evento] = [entrada]
-    escribir_json(HOOKS, {"hooks": hooks})
+    # La barra de estado le pasa a Zonda el contexto que usa Claude (el anillo del panel); si tenías la tuya, el
+    # hook la sigue mostrando, con su mismo margen.
+    propia = statusline_propia() or {}
+    linea = {"type": "command", "command": f"{comando} estado", "padding": propia.get("padding", 0)}
+    escribir_json(HOOKS, {"hooks": hooks, "statusLine": linea})
 
 
 def escribir_hooks_gemini():
