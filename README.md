@@ -157,7 +157,14 @@ Estilo:
 ```
 
 Commits con [Conventional Commits](https://www.conventionalcommits.org/es/) en español (`feat:`, `fix:`,
-`refactor:`…), cada cambio en su rama `feature/…` y fusionado en `main`.
+`refactor:`…).
+
+Ramas:
+
+- **`develop`** es donde se trabaja. Cada cambio va en su rama `feature/…` (o `fix/…`), que sale de `develop` y
+  vuelve a ella con `git merge --no-ff`.
+- **`main`** es siempre la última versión publicada. Cuando `develop` está bien, se fusiona en `main` y se marca
+  con un tag de versión (`vX.Y.Z`, que es el `__version__` de `src/zonda/__init__.py`).
 
 ## Licencia
 
