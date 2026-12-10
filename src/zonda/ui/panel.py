@@ -561,7 +561,8 @@ class Panel:
         if ev.button == 1 and ev.state & Gdk.ModifierType.CONTROL_MASK:
             uri = term.hyperlink_check_event(ev) or term.match_check_event(ev)[0]
             if uri:
-                Gtk.show_uri_on_window(self.app.win, uri, ev.time)
+                # Un enlace de la terminal (OSC 8) puede mostrar un texto y apuntar a otra cosa: se abre con cuidado
+                self.app.abrir_enlace(uri, ev.time)
                 return True
         if ev.button == 3 and ev.type == Gdk.EventType.BUTTON_PRESS:
             self.term.grab_focus()

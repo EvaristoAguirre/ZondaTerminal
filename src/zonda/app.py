@@ -11,7 +11,7 @@ from pathlib import Path
 
 import gi
 
-from zonda import ICONO, ID_APP, NOMBRE
+from zonda import ICONO, ID_APP, NOMBRE, enlaces
 from zonda.agentes import AGENTE, AGENTES, escribir_hooks, escribir_hooks_gemini, nombre_agente, ruta_agente
 from zonda.colores import MODO, TEMA, TEMAS, tono_css
 from zonda.config import (
@@ -1150,6 +1150,29 @@ class Zonda(Gtk.Application):
             d.format_secondary_text(detalle)
         d.run()
         d.destroy()
+
+    def abrir_enlace(self, uri, tiempo=None):
+        """Abre un enlace que viene de afuera (una nota, la terminal). Las páginas web, los correos y los archivos que
+        solo se miran se abren directo; lo demás puede ejecutar un programa, así que primero se pregunta; y el código
+        en una URL (javascript:…) no se abre. Devuelve si se abrió."""
+        que = enlaces.que_hacer(uri)
+        if que == "nada":
+            log.warning("enlace con código, no se abre: %.80s", uri)
+            return False
+        if que == "preguntar" and not self.confirmar(
+            "¿Abrir este enlace?",
+            f"{enlaces.limpiar(uri)}\n\nNo es una página web: se abre con el programa que tenga asignado tu sistema, "
+            "y eso puede ejecutar algo. Ábrelo solo si sabes qué es.",
+            "Abrir",
+            destructivo=False,
+        ):
+            return False
+        try:
+            Gtk.show_uri_on_window(self.win, enlaces.limpiar(uri), tiempo or Gtk.get_current_event_time())
+        except GLib.Error as e:
+            self.aviso("No se pudo abrir", f"{uri}\n\n{e.message}")
+            return False
+        return True
 
     def confirmar(self, titulo, detalle, accion, destructivo=True):
         d = Gtk.MessageDialog(
