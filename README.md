@@ -158,3 +158,7 @@ Estilo:
 
 Commits con [Conventional Commits](https://www.conventionalcommits.org/es/) en español (`feat:`, `fix:`,
 `refactor:`…), cada cambio en su rama `feature/…` y fusionado en `main`.
+
+## Licencia
+
+[MIT](LICENSE) © 2026 Vassallo Nicolás.

@@ -3,6 +3,8 @@ name = "zonda-terminal"
 dynamic = ["version"]
 description = "Tus proyectos, cada uno con sus terminales y su agente de código (Claude Code, Codex o Gemini CLI), en una sola ventana."
 readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.11"
 # PyGObject (GTK 3, VTE, WebKitGTK) viene del sistema: en Ubuntu/Debian, python3-gi, gir1.2-vte-2.91 y gir1.2-webkit2-4.1.
 dependencies = []
